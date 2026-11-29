@@ -31,6 +31,7 @@ envs_to_test = [
     "LBF",
     "MatrixGame",
     "StagHunt",
+    "ModifiedPredatorPrey",
     "SMAX",
     "HeuristicEnemySMAX",
     # "ant_4x2",  # NOTE removed while brax is deprecated, will add back when we have a new physics engine

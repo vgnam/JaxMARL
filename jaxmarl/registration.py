@@ -30,6 +30,7 @@ from .environments import (
     LBF,
     MatrixGame,
     StagHunt,
+    ModifiedPredatorPrey,
 )
 
 # MABrax requires brax, an optional dependency
@@ -96,6 +97,8 @@ def make(env_id: str, **env_kwargs) -> MultiAgentEnv:
         env = MatrixGame(**env_kwargs)
     elif env_id == "StagHunt":
         env = StagHunt(**env_kwargs)
+    elif env_id == "ModifiedPredatorPrey":
+        env = ModifiedPredatorPrey(**env_kwargs)
 
     # 3. SMAX
     elif env_id == "SMAX":
@@ -200,6 +203,7 @@ registered_envs = [
     "LBF",
     "MatrixGame",
     "StagHunt",
+    "ModifiedPredatorPrey",
     "SMAX",
     "HeuristicEnemySMAX",
     "LearnedPolicyEnemySMAX",

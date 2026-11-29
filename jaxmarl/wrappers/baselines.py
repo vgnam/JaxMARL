@@ -395,8 +395,8 @@ class CTRolloutManager(JaxMARLWrapper):
             self.get_valid_actions = lambda state: jax.vmap(env.get_avail_actions)(
                 state
             )
-        elif env.name == "MatrixGame":
-            # every agent receives the (shared) payoff
+        elif env.name in ("MatrixGame", "ModifiedPredatorPrey"):
+            # every agent receives the (shared) team reward
             self.global_reward = lambda rewards: rewards[self.training_agents[0]]
         elif "hanabi" in env.name.lower():
             self.global_reward = lambda rewards: rewards[self.training_agents[0]]

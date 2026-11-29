@@ -44,6 +44,7 @@ keys, so each method differs from IQL by its algorithm alone:
 | LBF | `iql_rnn.py +alg=ql_rnn_lbf` (no upstream preset, see below) | `rac_rnn.py` / `i2q_rnn.py`, `*_rnn_lbf` |
 | Matrix games | `iql_rnn.py +alg=ql_rnn_matrix` (no upstream preset, see below) | `rac_rnn.py` / `i2q_rnn.py`, `*_rnn_matrix` |
 | Predator-prey (StagHunt) | `iql_rnn.py +alg=ql_rnn_staghunt` (no upstream preset, see below) | `rac_rnn.py` / `i2q_rnn.py`, `*_rnn_staghunt` |
+| Modified predator-prey (QTRAN / DAC) | `iql_rnn.py +alg=ql_rnn_mpp` (no upstream preset, see below) | `rac_rnn.py` / `i2q_rnn.py`, `*_rnn_mpp` |
 
 The RNN learners share `iql_rnn.py`'s rollout, replay buffer, recurrent
 Q-network and greedy evaluation; the Overcooked ones share
@@ -178,6 +179,30 @@ python baselines/QLearning/iql_rnn.py +alg=ql_rnn_matrix alg.ENV_KWARGS.game=pen
 python baselines/QLearning/rac_rnn.py +alg=hcrac_rnn_matrix
 python baselines/QLearning/rac_rnn.py +alg=rac_rnn_staghunt
 python baselines/QLearning/i2q_rnn.py +alg=i2q_rnn_staghunt
+```
+
+Modified predator-prey (`ENV_NAME: ModifiedPredatorPrey`,
+`jaxmarl/environments/modified_predator_prey`) ports QTRAN's (Son et al. 2019)
+`Predator-Prey` env, the relative-overgeneralisation benchmark of DAC (Li et
+al. 2025). Two predators and one prey that moves at random share a 5x5 grid;
+every step pays +1 when both predators are next to the prey (it then respawns
+at random) and `-penalty` when only one is. Episodes last 100 steps. Each
+predator sees its own position and the prey's relative position, and
+`CTRolloutManager` appends the agent ID. DAC's four settings are `penalty`
+0.0 (no relative overgeneralisation), 0.3, 0.5 and 1.0. The `*_rnn_mpp`
+presets default to 0.5 (QTRAN's main setting) and take DAC's budget (3.05e6
+steps), epsilon schedule (1.5e6 steps) and buffer (5000 episodes). The other
+settings are the StagHunt presets' (RAdam with linear lr decay, where DAC uses
+RMSprop: `alg.OPTIMIZER=rmsprop alg.LR_LINEAR_DECAY=False`). RAC uses DAC's
+m = 10 as `SLOT_NUMBER` over [-50, 40], which covers every `penalty`.
+`n_predators`, `n_prey` and `map_size` give QTRAN's 4-predator, 2-prey 7x7 task,
+and `obs_type: state` gives QTRAN's input (every entity's position).
+
+```bash
+python baselines/QLearning/iql_rnn.py +alg=ql_rnn_mpp alg.ENV_KWARGS.penalty=0.3
+python baselines/QLearning/rac_rnn.py +alg=rac_rnn_mpp alg.ENV_KWARGS.penalty=1.0
+python baselines/QLearning/rac_rnn.py +alg=hcrac_rnn_mpp
+python baselines/QLearning/i2q_rnn.py +alg=i2q_rnn_mpp alg.ENV_KWARGS.penalty=0.5
 ```
 
 #### Checkpoint and resume

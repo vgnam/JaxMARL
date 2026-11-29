@@ -1,0 +1,48 @@
+# IQL (iql_rnn.py) on QTRAN's modified predator-prey (DAC's benchmark, env
+# "ModifiedPredatorPrey"); P = alg.ENV_KWARGS.penalty (default 0.5).
+#   python baselines/QLearning/iql_rnn.py +alg=ql_rnn_mpp alg.ENV_KWARGS.penalty=1.0
+# Budget, epsilon schedule and buffer from DAC's Tab. 4; the rest as ql_rnn_staghunt
+# (DAC uses RMSprop: alg.OPTIMIZER=rmsprop alg.LR_LINEAR_DECAY=False).
+"TOTAL_TIMESTEPS": 3.05e6 # DAC Tab. 4 (T_max)
+"NUM_ENVS": 8
+"NUM_STEPS": 101 # one 100-step episode per env per update (RNN learners reset every update)
+"BUFFER_SIZE": 5000 # episodes, DAC Tab. 4 (N_max)
+"BUFFER_BATCH_SIZE": 32
+"HIDDEN_SIZE": 64
+"EPS_START": 1.0
+"EPS_FINISH": 0.05
+"EPS_DECAY": 0.1 # percentage of updates (overridden by EPS_DECAY_STEPS)
+"EPS_DECAY_STEPS": 1500000 # env steps, DAC Tab. 4 (T_epsilon)
+"MAX_GRAD_NORM": 10
+"TARGET_UPDATE_INTERVAL": 25 # updates (x 8 episodes = 200 episodes)
+"TAU": 1.
+"NUM_EPOCHS": 8 # one batch per collected episode
+"LR": 0.0005
+"LEARNING_STARTS": 10000 # timesteps
+"LR_LINEAR_DECAY": True
+"GAMMA": 0.99
+"MIXER_EMBEDDING_DIM": 32 # just for qmix
+"MIXER_HYPERNET_HIDDEN_DIM": 128 # just for qmix
+"MIXER_INIT_SCALE": 0.001 # just for qmix
+
+# ENV: QTRAN's modified predator-prey as used by DAC (5x5, 2 predators, 1
+# random prey, +1 when both predators are next to the prey, -P when only one
+# is, the prey respawns, 100 steps). DAC's settings: P = 0.0 (no relative
+# overgeneralisation), 0.3, 0.5, 1.0; pick one with alg.ENV_KWARGS.penalty=P.
+"ENV_NAME": "ModifiedPredatorPrey"
+"ENV_KWARGS":
+  "n_predators": 2
+  "n_prey": 1
+  "map_size": 5
+  "penalty": 0.5
+  "reward_capture": 1.0
+  "episode_limit": 100
+  "obs_type": "dac"
+
+# evaluate
+"TEST_DURING_TRAINING": True
+"TEST_INTERVAL": 0.05
+"TEST_NUM_STEPS": 101
+"TEST_NUM_ENVS": 64
+
+"LOG_AGENTS_SEPARATELY": False # shared reward

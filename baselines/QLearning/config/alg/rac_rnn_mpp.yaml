@@ -1,0 +1,63 @@
+# RAC on QTRAN's modified predator-prey (DAC's benchmark).
+# Hyper-parameters above the method block are ql_rnn_mpp's (IQL).
+#   python baselines/QLearning/rac_rnn.py +alg=rac_rnn_mpp alg.ENV_KWARGS.penalty=1.0
+"ALG_NAME": "rac_rnn"
+"TOTAL_TIMESTEPS": 3.05e6 # DAC Tab. 4 (T_max)
+"NUM_ENVS": 8
+"NUM_STEPS": 101 # one 100-step episode per env per update (RNN learners reset every update)
+"BUFFER_SIZE": 5000 # episodes, DAC Tab. 4 (N_max)
+"BUFFER_BATCH_SIZE": 32
+"HIDDEN_SIZE": 64
+"EPS_START": 1.0
+"EPS_FINISH": 0.05
+"EPS_DECAY": 0.1 # percentage of updates (overridden by EPS_DECAY_STEPS)
+"EPS_DECAY_STEPS": 1500000 # env steps, DAC Tab. 4 (T_epsilon)
+"MAX_GRAD_NORM": 10
+"TARGET_UPDATE_INTERVAL": 25 # updates (x 8 episodes = 200 episodes)
+"TAU": 1.
+"NUM_EPOCHS": 8 # one batch per collected episode
+"LR": 0.0005
+"LEARNING_STARTS": 10000 # timesteps
+"LR_LINEAR_DECAY": True
+"GAMMA": 0.99
+"OPTIMIZER": "radam"
+
+# RAC
+"CONTEXT_LABELER": "return_bins"
+"SLOT_NUMBER": 10
+# DAC's m = 10 contexts. Returns: random play -50 P .. +4, a naive chasing pair
+# ~20 captures; [-50, 40] covers every P (bins are clipped at the ends).
+"RETURN_MIN": -50.0
+"RETURN_MAX": 40.0
+"TWIN_HEAD": "hyper"
+"TWIN_HYPER_HIDDEN": 0
+"KL_WEIGHT": 0.5 # main protocol (constant)
+"KL_WEIGHT_FINAL": null
+"KL_ANNEAL_START": 0
+"KL_ANNEAL_END": 0
+"TEACHER_CONTEXT_SELECT": "action_max"
+"TEACHER_TOPK": 4
+"TWIN_TARGET_CLAMP": False
+"KL_LOGIT_TEMPERATURE_FRAC": 0.0
+
+# ENV: QTRAN's modified predator-prey as used by DAC (5x5, 2 predators, 1
+# random prey, +1 when both predators are next to the prey, -P when only one
+# is, the prey respawns, 100 steps). DAC's settings: P = 0.0 (no relative
+# overgeneralisation), 0.3, 0.5, 1.0; pick one with alg.ENV_KWARGS.penalty=P.
+"ENV_NAME": "ModifiedPredatorPrey"
+"ENV_KWARGS":
+  "n_predators": 2
+  "n_prey": 1
+  "map_size": 5
+  "penalty": 0.5
+  "reward_capture": 1.0
+  "episode_limit": 100
+  "obs_type": "dac"
+
+# evaluate
+"TEST_DURING_TRAINING": True
+"TEST_INTERVAL": 0.05
+"TEST_NUM_STEPS": 101
+"TEST_NUM_ENVS": 64
+
+"LOG_AGENTS_SEPARATELY": False # shared reward

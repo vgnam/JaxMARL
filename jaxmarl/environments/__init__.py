@@ -25,6 +25,7 @@ from .switch_riddle import SwitchRiddle
 from .lbf import LBF
 from .matrix_game import MatrixGame
 from .stag_hunt import StagHunt
+from .modified_predator_prey import ModifiedPredatorPrey
 
 # MABrax requires brax, an optional dependency due to the deprecation: `pip install jaxmarl[mabrax]`
 try:
@@ -94,6 +95,7 @@ __all__ = [
     "LBF",
     "MatrixGame",
     "StagHunt",
+    "ModifiedPredatorPrey",
     "SUBMODULE_ENVIRONMENTS",
     # jaxrobotarium submodule (conditionally available)
     "RWARE",
