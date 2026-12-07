@@ -1,0 +1,71 @@
+# LPCQ (latent interaction mode b in the value) on Level-Based Foraging,
+# default task Foraging-8x8-2p-2f-coop-v3. Hyper-parameters above the LPCQ block
+# and the ENV block are ql_rnn_lbf's (IQL), so IQL / I2Q / RAC / LPCQ differ only
+# in the method. sight 2 (partial observation): alg.ENV_KWARGS.sight=2.
+#   python baselines/QLearning/lpcq_rnn.py +alg=lpcq_rnn_lbf
+#   python baselines/QLearning/scripts/run_lpcq.py --preset lpcq_rnn_lbf --out results/lpcq/lbf.csv
+"ALG_NAME": "lpcq_rnn"
+"TOTAL_TIMESTEPS": 2e6
+"NUM_ENVS": 8
+"NUM_STEPS": 51 # one 50-step episode per env per update (RNN learners reset every update)
+"BUFFER_SIZE": 5000
+"BUFFER_BATCH_SIZE": 32
+"HIDDEN_SIZE": 64
+"EPS_START": 1.0
+"EPS_FINISH": 0.05
+"EPS_DECAY": 0.1 # percentage of updates (overridden by EPS_DECAY_STEPS)
+"EPS_DECAY_STEPS": 50000 # env steps, as PyMARL iql (epsilon_anneal_time)
+"MAX_GRAD_NORM": 10 # as PyMARL (grad_norm_clip)
+"TARGET_UPDATE_INTERVAL": 25 # updates (x NUM_EPOCHS 8 = 200 batches)
+"TAU": 1.
+"NUM_EPOCHS": 8 # 8 batches per 8 collected episodes
+"LR": 0.0005 # as PyMARL (lr)
+"LEARNING_STARTS": 10000 # timesteps
+"LR_LINEAR_DECAY": True
+"GAMMA": 0.99
+
+"OPTIMIZER": "radam" # IQL's default
+"OBS_LAST_ACTION": True # IQL's default
+"REW_SCALE": 1. # IQL's default
+
+# Q(h, c, a): CC-RAC's zero-delta hypernetwork context head
+"TWIN_HYPER_HIDDEN": 64
+
+# LPCQ, latent mode (see LPCQ.md; ablations as in lpcq_rnn_smax.yaml)
+"LPCQ_MODE": "latent"
+"LPCQ_USE_CONTEXT": True
+"LPCQ_K": 8
+"LPCQ_ACT": "expect"
+"LPCQ_TD_WEIGHT": "posterior"
+"LPCQ_KL_WEIGHT": 1.0
+"LPCQ_POST_TEMP": 1.0
+"LPCQ_DEC_HISTORY": False
+"LPCQ_UNIFORM_PRIOR": False
+"LPCQ_NORM_EPS": 0.01
+"LPCQ_LOGVAR_MIN": -6.0
+"LPCQ_LOGVAR_MAX": 4.0
+"LPCQ_CTX_DIM": 16 # context memory (GRU state)
+"LPCQ_MLP_DIM": 64
+"LPCQ_HEAD_DIM": 64 # decoder hidden width
+"LPCQ_AUX_LR": 0.0005 # prior and decoder (own optimiser; Q uses LR)
+
+# ENV: lbforaging Foraging-{field_size}x{field_size}-{num_agents}p-{max_num_food}f[-coop]-v3;
+# sight 2 = the -2s (partially observable) tasks, null = full observation.
+"ENV_NAME": "LBF"
+"ENV_KWARGS":
+  "num_agents": 2
+  "field_size": 8
+  "max_num_food": 2
+  "sight": null
+  "max_episode_steps": 50
+  "force_coop": True
+  "penalty": 0.0
+  "shared_rewards": True # team reward (sum over agents), episode return in [0, 1]
+
+# evaluate
+"TEST_DURING_TRAINING": True
+"TEST_INTERVAL": 0.05 # as a fraction of updates, i.e. log every 5% of training process
+"TEST_NUM_STEPS": 51
+"TEST_NUM_ENVS": 512 # number of episodes to average over, can affect performance
+
+"LOG_AGENTS_SEPARATELY": False # shared reward: every agent logs the same return

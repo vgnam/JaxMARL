@@ -155,8 +155,8 @@ def check_replay(agent, params, batch, ex, tol=1e-4):
     else:
         zero = float(jnp.abs(jnp.where(masks["resets"][..., None], c, 0.0)).max())
     check("replay: memory is zero at episode starts and while dead", zero == 0.0)
-    check("replay: data contains resets and deaths", n_reset > 0 and n_death > 0,
-          f"{n_reset} resets, {n_death} deaths")
+    check("replay: data contains episode resets", n_reset > 0,
+          f"{n_reset} resets, {n_death} deaths (none in envs without unit death, e.g. LBF)")
     return c, q
 
 
@@ -304,6 +304,7 @@ def check_latent(agent, params, batch, random_weights):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", default=None)
+    ap.add_argument("--preset", default="lpcq_rnn_smax", help="preset for random weights")
     ap.add_argument("--envs", type=int, default=16)
     ap.add_argument("--steps", type=int, default=128)
     ap.add_argument("--eps", type=float, default=0.3)
@@ -313,7 +314,7 @@ def main():
     if args.weights:
         params, config = lpcq_rnn.load_inference(args.weights)
     else:
-        config = load_config("lpcq_rnn_smax", args.overrides)
+        config = load_config(args.preset, args.overrides)
         params = None
     agent, manager, env = lpcq_rnn.build_agent(config, args.envs)
     if params is None:

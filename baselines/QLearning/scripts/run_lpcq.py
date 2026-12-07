@@ -55,7 +55,8 @@ def main():
     env, env_name = lpcq_rnn.env_from_config(copy.deepcopy(cfg))
     probe = lpcq_rnn.LPCQ(cfg, env, CTRolloutManager(env, batch_size=1))
     if cfg.get("ALG_NAME", "lpcq_rnn") == "lpcq_rnn":
-        cfg["ALG_NAME"] = f"lpcq_rnn_{probe.arm}" + ("" if cfg.get("PARAM_SHARING", True) else "_ind")
+        cfg["ALG_NAME"] = f"lpcq_rnn_{probe.arm}"
+    cfg["ALG_NAME"] += "" if cfg.get("PARAM_SHARING", True) else "_ind"
     label = cfg["ALG_NAME"]
 
     rows = []

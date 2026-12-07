@@ -1146,7 +1146,8 @@ def single_run(config):
     env, env_name = env_from_config(copy.deepcopy(config))
     probe = LPCQ(config, env, CTRolloutManager(env, batch_size=1))
     if alg_name == "lpcq_rnn":
-        alg_name = f"lpcq_rnn_{probe.arm}" + param_sharing.tag(config)
+        alg_name = f"lpcq_rnn_{probe.arm}"
+    alg_name = alg_name + param_sharing.tag(config)  # '_ind' with per-agent networks
     config["ALG_NAME"] = alg_name
     print("Config:\n", OmegaConf.to_yaml(config))
 
