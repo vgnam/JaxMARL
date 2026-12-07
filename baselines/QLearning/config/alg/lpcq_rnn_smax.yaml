@@ -1,0 +1,78 @@
+# LPCQ (Local Predictive Context Q-learning) on SMAX 5m_vs_6m, unit-list obs,
+# discrete actions. Q-learning hyper-parameters are ql_rnn_smax's (JaxMARL IQL).
+#   python baselines/QLearning/lpcq_rnn.py +alg=lpcq_rnn_smax
+# Arms (the run label becomes lpcq_rnn_<arm>; keep everything else fixed):
+#   no context        : alg.LPCQ_USE_CONTEXT=False
+#   K = 1 (IQL head)  : alg.LPCQ_K=1
+#   uniform c         : alg.LPCQ_UNIFORM_PRIOR=True
+#   max over b (DAC)  : alg.LPCQ_ACT=max
+#   prior TD weights  : alg.LPCQ_TD_WEIGHT=prior   (mixture = plain TD on sum_b c Q_b)
+#   decoder + history : alg.LPCQ_DEC_HISTORY=True
+#   no KL             : alg.LPCQ_KL_WEIGHT=0
+#   previous modes    : alg.LPCQ_MODE=segment | alg.LPCQ_MODE=parallel
+"ALG_NAME": "lpcq_rnn"
+"TOTAL_TIMESTEPS": 1e7
+"NUM_ENVS": 16
+"NUM_STEPS": 128 # every stored rollout starts at an env reset (episodes <= 100 steps)
+"BUFFER_SIZE": 5000
+"BUFFER_BATCH_SIZE": 32
+"HIDDEN_SIZE": 512
+"EPS_START": 1.0
+"EPS_FINISH": 0.05
+"EPS_DECAY": 0.1 # percentage of updates
+"MAX_GRAD_NORM": 10 # per optimiser (Q and context/decoders are clipped separately)
+"TARGET_UPDATE_INTERVAL": 10
+"TAU": 1.
+"NUM_EPOCHS": 8
+"LR": 0.00005 # Q
+"LEARNING_STARTS": 10000 # timesteps
+"LR_LINEAR_DECAY": False
+"GAMMA": 0.99
+"REW_SCALE": 10. # identical across arms
+"OPTIMIZER": "radam"
+"OBS_LAST_ACTION": True
+
+# Q(h, c, a): CC-RAC's zero-delta hypernetwork context head
+"TWIN_HYPER_HIDDEN": 64
+
+# LPCQ
+"LPCQ_MODE": "latent"
+# latent mode: b in {1..K} in the value, no environment labels
+"LPCQ_K": 8
+"LPCQ_ACT": "expect" # acting value sum_b c_t(b) Q(h, a, b); "max" = max_b
+"LPCQ_TD_WEIGHT": "posterior" # posterior | prior | mixture
+"LPCQ_KL_WEIGHT": 1.0 # lambda KL(mean c || Uniform(K))
+"LPCQ_POST_TEMP": 1.0 # w ∝ c p^(1/temp)
+"LPCQ_DEC_HISTORY": False # decoder p(y | o, a, b) has no history input
+"LPCQ_UNIFORM_PRIOR": False
+"LPCQ_NORM_EPS": 0.01 # std floor of the outcome normalisation
+"LPCQ_LOGVAR_MIN": -6.0
+"LPCQ_LOGVAR_MAX": 4.0
+# segment mode
+"LPCQ_WINDOW": 4
+"LPCQ_USE_CONTEXT": True # False = matched recurrent shared Q without context
+"LPCQ_LILI": True # parallel mode only
+"LPCQ_LIAM": True # visible teammates' attack class at t
+"LPCQ_BASELINE_DECODERS": True # context-free (o, a) twins of the heads, same labels and masks
+"LPCQ_CTX_DIM": 16 # context memory (GRU state)
+"LPCQ_MLP_DIM": 64 # transition MLP before the context GRU
+"LPCQ_HEAD_DIM": 64 # decoder hidden width (two-layer MLP heads)
+"LPCQ_W_REWARD": 1.0
+"LPCQ_W_DYNAMICS": 1.0 # weight of the mean of the dynamics terms (health, visibility)
+"LPCQ_W_TEAMMATE": 1.0
+"LPCQ_HUBER_DELTA": 1.0
+"LPCQ_AUX_LR": 0.0005 # context network, prior and decoders (own optimiser)
+
+# ENV
+"ENV_NAME": "HeuristicEnemySMAX"
+"MAP_NAME": "5m_vs_6m"
+"ENV_KWARGS":
+  "see_enemy_actions": True
+  "walls_cause_death": True
+  "attack_mode": "closest"
+
+# evaluate
+"TEST_DURING_TRAINING": True
+"TEST_INTERVAL": 0.05
+"TEST_NUM_STEPS": 128
+"TEST_NUM_ENVS": 512
