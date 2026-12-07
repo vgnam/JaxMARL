@@ -95,6 +95,7 @@ from omegaconf import OmegaConf
 import wandb
 
 import checkpointing
+import param_sharing
 import schedules
 from flat_buffer import FlatTrajectoryBuffer
 from jaxmarl import make
@@ -770,7 +771,10 @@ def make_train(config, env):
             init_dones = jnp.zeros((1, 1))
             init_hs = ScannedRNN.initialize_carry(config["HIDDEN_SIZE"], 1)
             params = {
-                "q": qnet.init(rng, init_hs, init_obs, init_dones, jnp.zeros((1, 1, 1, C))),
+                "q": param_sharing.init_agents(  # shared, or one Q per agent
+                    lambda k: qnet.init(k, init_hs, init_obs, init_dones, jnp.zeros((1, 1, 1, C))),
+                    rng, len(env.agents), config,
+                ),
                 "ctx": ctx.init_params(rng_c),  # trained with the Q network
             }
             lr_scheduler = optax.linear_schedule(
@@ -824,7 +828,7 @@ def make_train(config, env):
         buffer = FlatTrajectoryBuffer(buffer, sample_traj_unbatched)
         buffer_state = buffer.init(sample_traj_unbatched)
 
-        apply_q = jax.vmap(qnet.apply, in_axes=(None, 0, 0, 0, 0))  # shared Q params
+        apply_q = param_sharing.agents_vmap(qnet.apply, config, 0, 0, 0, 0)  # shared or per-agent Q
 
         # ---- acting-time context memory per agent/env: the running sums of the
         # weighted embeddings and of the weights since the episode start
@@ -1273,7 +1277,7 @@ def single_run(config):
     config = {**config, **config["alg"]}
     print("Config:\n", OmegaConf.to_yaml(config))
 
-    alg_name = config.get("ALG_NAME", "ccrac_rnn")
+    alg_name = config.get("ALG_NAME", "ccrac_rnn") + param_sharing.tag(config)
     env, env_name = env_from_config(copy.deepcopy(config))
 
     ckpt_dir = checkpointing.checkpoint_dir(config, alg_name, env_name)

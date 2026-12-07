@@ -14,6 +14,8 @@ from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
 
 import wandb
+
+import param_sharing
 from jaxmarl import make
 from jaxmarl.environments.overcooked import overcooked_layouts
 from jaxmarl.environments.smax import map_name_to_scenario
@@ -123,6 +125,8 @@ class CustomTrainState(TrainState):
 
 def make_train(config, env):
 
+    P_AXIS = param_sharing.param_axis(config)  # None: shared Q; 0: one network per agent
+
     assert config["NUM_ENVS"] % config["NUM_MINIBATCHES"] == 0, (
         "NUM_ENVS must be divisible by NUM_MINIBATCHES"
     )
@@ -211,7 +215,10 @@ def make_train(config, env):
             init_hs = ScannedRNN.initialize_carry(
                 config["HIDDEN_SIZE"], 1
             )  # (batch_size, hidden_dim)
-            network_variables = network.init(rng, init_hs, *init_x, train=False)
+            network_variables = param_sharing.init_agents(
+                lambda k: network.init(k, init_hs, *init_x, train=False),
+                rng, len(env.agents), config,
+            )  # params and batch-norm statistics, per agent if not shared
 
             lr_scheduler = optax.linear_schedule(
                 config["LR"],
@@ -256,7 +263,7 @@ def make_train(config, env):
                 _dones = batchify(last_dones)[
                     :, np.newaxis
                 ]  # (num_agents, 1 (dummy time), num_envs, obs_size)
-                new_hs, q_vals = jax.vmap(network.apply, in_axes=(None, 0, 0, 0, None))(
+                new_hs, q_vals = jax.vmap(network.apply, in_axes=(P_AXIS, 0, 0, 0, None))(
                     {
                         "params": train_state.params,
                         "batch_stats": train_state.batch_stats,
@@ -377,13 +384,26 @@ def make_train(config, env):
                         return targets
 
                     def _loss_fn(params):
-                        (_, q_vals), updates = partial(
-                            network.apply, train=True, mutable=["batch_stats"]
-                        )(
-                            {"params": params, "batch_stats": train_state.batch_stats},
-                            hs,
-                            *agent_in,
-                        )  # (num_steps, num_agents*batch_size, num_actions)
+                        variables = {"params": params, "batch_stats": train_state.batch_stats}
+                        if P_AXIS is None:
+                            (_, q_vals), updates = partial(
+                                network.apply, train=True, mutable=["batch_stats"]
+                            )(
+                                variables,
+                                hs,
+                                *agent_in,
+                            )  # (num_steps, num_agents*batch_size, num_actions)
+                        else:  # one network (and batch-norm statistics) per agent
+                            (_, q_vals), updates = jax.vmap(
+                                partial(network.apply, train=True, mutable=["batch_stats"]),
+                                in_axes=(0, 0, 1, 1),
+                            )(
+                                variables,
+                                minibatch.last_hs[0],
+                                minibatch.obs,
+                                minibatch.last_done,
+                            )  # (num_agents, num_steps, batch_size, num_actions)
+                            q_vals = jnp.swapaxes(q_vals, 0, 1)
                         q_vals = q_vals.reshape(
                             q_vals.shape[0], env.num_agents, -1, q_vals.shape[-1]
                         )  # (num_steps, num_agents, batch_size, num_actions)
@@ -518,7 +538,7 @@ def make_train(config, env):
                 _obs = batchify(last_obs)[:, np.newaxis]
                 _dones = batchify(last_dones)[:, np.newaxis]
                 hstate, q_vals = jax.vmap(
-                    partial(network.apply), in_axes=(None, 0, 0, 0, None)
+                    partial(network.apply), in_axes=(P_AXIS, 0, 0, 0, None)
                 )(
                     {
                         "params": train_state.params,
@@ -593,7 +613,7 @@ def make_train(config, env):
             _obs = batchify(last_obs)[:, np.newaxis]
             _dones = batchify(last_dones)[:, np.newaxis]
             avail_actions = wrapped_env.get_valid_actions(env_state.env_state)
-            new_hs, q_vals = jax.vmap(network.apply, in_axes=(None, 0, 0, 0, None))(
+            new_hs, q_vals = jax.vmap(network.apply, in_axes=(P_AXIS, 0, 0, 0, None))(
                 {
                     "params": train_state.params,
                     "batch_stats": train_state.batch_stats,
@@ -680,7 +700,7 @@ def single_run(config):
     config = {**config, **config["alg"]}  # merge the alg config with the main config
     print("Config:\n", OmegaConf.to_yaml(config))
 
-    alg_name = config.get("ALG_NAME", "pqn_vdn_rnn")
+    alg_name = config.get("ALG_NAME", "pqn_vdn_rnn") + param_sharing.tag(config)
     env, env_name = env_from_config(copy.deepcopy(config))
 
     wandb.init(

@@ -74,6 +74,7 @@ from omegaconf import OmegaConf
 import wandb
 
 import checkpointing
+import param_sharing
 import schedules
 from flat_buffer import FlatTrajectoryBuffer
 from jaxmarl import make
@@ -1167,17 +1168,25 @@ def make_train(config, env):
             init_dones = jnp.zeros((1, 1))
             init_hs = ScannedRNN.initialize_carry(config["HIDDEN_SIZE"], 1)
             init_ctx = jnp.zeros((1, 1, 1, context_dim))
+            # shared (default) or one set per agent (PARAM_SHARING=False) for
+            # every per-agent network; the context labeler stays shared
+            per_agent = lambda f, r: param_sharing.init_agents(f, r, len(env.agents), config)
             params = {
-                "agent": network.init(rng_a, init_hs, init_obs, init_dones),
-                "twin": twin.init(rng_t, init_hs, init_obs, init_dones, init_ctx),
+                "agent": per_agent(lambda k: network.init(k, init_hs, init_obs, init_dones), rng_a),
+                "twin": per_agent(
+                    lambda k: twin.init(k, init_hs, init_obs, init_dones, init_ctx), rng_t
+                ),
             }
             if pteacher is not None:
-                params["pteacher"] = pteacher.init(
+                params["pteacher"] = per_agent(
+                    lambda k: pteacher.init(
+                        k,
+                        init_hs,
+                        init_obs,
+                        init_dones,
+                        jnp.zeros((1, 1, 1, policy_ctx_dim)),
+                    ),
                     rng_p,
-                    init_hs,
-                    init_obs,
-                    init_dones,
-                    jnp.zeros((1, 1, 1, policy_ctx_dim)),
                 )
             lr_scheduler = optax.linear_schedule(
                 init_value=config["LR"],
@@ -1235,10 +1244,10 @@ def make_train(config, env):
         buffer = FlatTrajectoryBuffer(buffer, sample_traj_unbatched)
         buffer_state = buffer.init(sample_traj_unbatched)
 
-        apply_agent = jax.vmap(network.apply, in_axes=(None, 0, 0, 0))
-        apply_twin = jax.vmap(twin.apply, in_axes=(None, 0, 0, 0, 0))
+        apply_agent = param_sharing.agents_vmap(network.apply, config, 0, 0, 0)
+        apply_twin = param_sharing.agents_vmap(twin.apply, config, 0, 0, 0, 0)
         if pteacher is not None:
-            apply_pteacher = jax.vmap(pteacher.apply, in_axes=(None, 0, 0, 0, 0))
+            apply_pteacher = param_sharing.agents_vmap(pteacher.apply, config, 0, 0, 0, 0)
 
         def masked_log_policy(logits, avail):
             """log softmax over the available actions; avail broadcastable."""
@@ -1842,7 +1851,7 @@ def single_run(config):
     config = {**config, **config["alg"]}  # merge the alg config with the main config
     print("Config:\n", OmegaConf.to_yaml(config))
 
-    alg_name = config.get("ALG_NAME", "rac_rnn")
+    alg_name = config.get("ALG_NAME", "rac_rnn") + param_sharing.tag(config)
     env, env_name = env_from_config(copy.deepcopy(config))
 
     ckpt_dir = checkpointing.checkpoint_dir(config, alg_name, env_name)

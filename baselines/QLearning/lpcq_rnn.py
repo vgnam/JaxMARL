@@ -90,6 +90,7 @@ from omegaconf import OmegaConf
 import wandb
 
 import checkpointing
+import param_sharing
 import schedules
 import lpcq_targets
 from ccrac_rnn import ContextQNetwork, CustomTrainState, ScannedRNN, env_from_config
@@ -237,7 +238,8 @@ class LPCQ:
             self.liam_out = tg.n_mates * tg.n_classes
         self.lili_head = MLPHead(self.head_dim, self.lili_out) if self.lili else None
         self.liam_head = MLPHead(self.head_dim, self.liam_out) if self.liam else None
-        self.apply_q = jax.vmap(self.qnet.apply, in_axes=(None, 0, 0, 0, 0))  # shared Q
+        # shared Q (default) or one Q network per agent (PARAM_SHARING=False)
+        self.apply_q = param_sharing.agents_vmap(self.qnet.apply, config, 0, 0, 0, 0)
 
     @property
     def arm(self):
@@ -270,9 +272,12 @@ class LPCQ:
         N, C = self.n_agents, self.ctx_dim
         q_obs = jnp.zeros((1, 1, self.obs_size + (self.n_actions if self.obs_last_action else 0)))
         params = {
-            "q": self.qnet.init(
-                r_q, ScannedRNN.initialize_carry(self.hidden, 1), q_obs,
-                jnp.zeros((1, 1)), jnp.zeros((1, 1, 1, self.q_ctx_dim)),
+            "q": param_sharing.init_agents(
+                lambda k: self.qnet.init(
+                    k, ScannedRNN.initialize_carry(self.hidden, 1), q_obs,
+                    jnp.zeros((1, 1)), jnp.zeros((1, 1, 1, self.q_ctx_dim)),
+                ),
+                r_q, N, self.config,
             )
         }
 
@@ -1141,7 +1146,7 @@ def single_run(config):
     env, env_name = env_from_config(copy.deepcopy(config))
     probe = LPCQ(config, env, CTRolloutManager(env, batch_size=1))
     if alg_name == "lpcq_rnn":
-        alg_name = f"lpcq_rnn_{probe.arm}"
+        alg_name = f"lpcq_rnn_{probe.arm}" + param_sharing.tag(config)
     config["ALG_NAME"] = alg_name
     print("Config:\n", OmegaConf.to_yaml(config))
 

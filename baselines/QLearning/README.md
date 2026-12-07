@@ -228,6 +228,26 @@ after another in a single background queue under `flock`, retrying each from its
 checkpoint on a crash and skipping finished ones. Run it again, or from
 `crontab @reboot`, after a reboot.
 
+#### Shared vs per-agent networks (`PARAM_SHARING`)
+
+By default every agent uses one shared Q network (the agent id one-hot is part
+of the observation). `PARAM_SHARING=False` gives every agent its own network:
+the parameters get a leading agent axis, are initialised from independent keys
+and are vmapped over the agents together with their inputs; the target network
+has the same structure and the run name gets the suffix `_ind`. Supported by the
+RNN learners `iql_rnn`, `vdn_rnn`, `qmix_rnn`, `i2q_rnn`,
+`pqn_vdn_rnn` (per-agent batch-norm statistics too), `rac_rnn` (agent, twin and
+policy teacher), `ccrac_rnn` and `lpcq_rnn` (Q). The QMIX mixer and RAC's
+context labeler stay shared; context encoders keep their own setting
+(`CCRAC_PER_AGENT`; LPCQ's are always per agent); I2Q's Q_ss and V are already
+per agent. All agents still share one optimiser, so global-norm gradient
+clipping is joint. Saved parameters of a per-agent run carry the agent axis.
+
+```bash
+python baselines/QLearning/iql_rnn.py +alg=ql_rnn_smax PARAM_SHARING=False
+python baselines/QLearning/scripts/check_param_sharing.py   # smoke check, both modes
+```
+
 
 ## ⚙️ Implementation Details
 

@@ -16,6 +16,8 @@ from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
 
 import wandb
+
+import param_sharing
 from jaxmarl import make
 from jaxmarl.environments.overcooked import overcooked_layouts
 from jaxmarl.environments.smax import map_name_to_scenario
@@ -173,6 +175,8 @@ class CustomTrainState(TrainState):
 
 def make_train(config, env):
 
+    P_AXIS = param_sharing.param_axis(config)  # None: shared Q; 0: one network per agent
+
     config["NUM_UPDATES"] = (
         config["TOTAL_TIMESTEPS"] // config["NUM_STEPS"] // config["NUM_ENVS"]
     )
@@ -285,7 +289,9 @@ def make_train(config, env):
             init_hs = ScannedRNN.initialize_carry(
                 config["HIDDEN_SIZE"], 1
             )  # (batch_size, hidden_dim)
-            agent_params = network.init(rng, init_hs, *init_x)
+            agent_params = param_sharing.init_agents(
+                lambda k: network.init(k, init_hs, *init_x), rng, len(env.agents), config
+            )
 
             # init mixer
             rng, _rng = jax.random.split(rng)
@@ -350,7 +356,7 @@ def make_train(config, env):
                 _dones = batchify(last_dones)[:, np.newaxis]
 
                 new_hs, q_vals = jax.vmap(
-                    network.apply, in_axes=(None, 0, 0, 0)
+                    network.apply, in_axes=(P_AXIS, 0, 0, 0)
                 )(  # vmap across the agent dim
                     train_state.params["agent"],
                     hs,
@@ -444,7 +450,7 @@ def make_train(config, env):
                 # _rewards = batchify(minibatch.rewards)
                 _avail_actions = batchify(minibatch.avail_actions)
 
-                _, q_next_target = jax.vmap(network.apply, in_axes=(None, 0, 0, 0))(
+                _, q_next_target = jax.vmap(network.apply, in_axes=(P_AXIS, 0, 0, 0))(
                     train_state.target_network_params["agent"],
                     init_hs,
                     _obs,
@@ -452,7 +458,7 @@ def make_train(config, env):
                 )  # (num_agents, timesteps, batch_size, num_actions)
 
                 def _loss_fn(params):
-                    _, q_vals = jax.vmap(network.apply, in_axes=(None, 0, 0, 0))(
+                    _, q_vals = jax.vmap(network.apply, in_axes=(P_AXIS, 0, 0, 0))(
                         params["agent"],
                         init_hs,
                         _obs,
@@ -597,7 +603,7 @@ def make_train(config, env):
                 rng, key_s = jax.random.split(rng)
                 _obs = batchify(last_obs)[:, np.newaxis]
                 _dones = batchify(last_dones)[:, np.newaxis]
-                hstate, q_vals = jax.vmap(network.apply, in_axes=(None, 0, 0, 0))(
+                hstate, q_vals = jax.vmap(network.apply, in_axes=(P_AXIS, 0, 0, 0))(
                     params,
                     hstate,
                     _obs,
@@ -692,7 +698,7 @@ def single_run(config):
     config = {**config, **config["alg"]}  # merge the alg config with the main config
     print("Config:\n", OmegaConf.to_yaml(config))
 
-    alg_name = config.get("ALG_NAME", "qmix_rnn")
+    alg_name = config.get("ALG_NAME", "qmix_rnn") + param_sharing.tag(config)
     env, env_name = env_from_config(copy.deepcopy(config))
 
     wandb.init(
