@@ -15,11 +15,11 @@ from importlib.metadata import distributions, version
 from pathlib import Path
 
 VARIANT = "full"  # replaced when pushing: "full" or "sight"
-METHODS = ["iql", "i2q", "rac", "lpcq"]
+METHODS = ["iql", "i2q", "rac", "lpcq"]  # keys of ALGS (replaced when pushing a diagnostic kernel)
 SEEDS = [0, 1, 2]
 TOTAL_TIMESTEPS = 2_000_000
 PARAM_SHARING = False
-SLOTS = 6  # concurrent runs in total, spread over the GPUs
+SLOTS = 6  # concurrent runs in total, spread over the GPUs (T4 x2 by default)
 BUDGET_H = 11.0  # stop and save before the 12 h session limit
 MAX_RETRIES = 2
 CHECKPOINT_INTERVAL = 0.05
@@ -94,13 +94,22 @@ for meta in INPUT.rglob("checkpoints/*/meta.json"):
         print(f"restored {src.name} at update {progress(dst)}", flush=True)
 
 # ---- runs
-ALGS = {  # method: (script, preset, base ALG_NAME)
-    "iql": ("iql_rnn.py", "ql_rnn_lbf", "iql_rnn"),
-    "i2q": ("i2q_rnn.py", "i2q_rnn_lbf", "i2q_rnn"),
-    "rac": ("rac_rnn.py", "rac_rnn_lbf", "rac_rnn"),
-    "lpcq": ("lpcq_rnn.py", "lpcq_rnn_lbf", "lpcq_rnn"),
+ALGS = {  # key: (script, preset, base ALG_NAME, extra overrides, PARAM_SHARING or None = default)
+    "iql": ("iql_rnn.py", "ql_rnn_lbf", "iql_rnn", [], None),
+    "i2q": ("i2q_rnn.py", "i2q_rnn_lbf", "i2q_rnn", [], None),
+    "rac": ("rac_rnn.py", "rac_rnn_lbf", "rac_rnn", [], None),
+    "lpcq": ("lpcq_rnn.py", "lpcq_rnn_lbf", "lpcq_rnn", [], None),
+    # diagnostics
+    "iql_shared": ("iql_rnn.py", "ql_rnn_lbf", "iql_rnn", [], True),
+    "rac_shared": ("rac_rnn.py", "rac_rnn_lbf", "rac_rnn", [], True),
+    "lpcq_k1": ("lpcq_rnn.py", "lpcq_rnn_lbf", "lpcq_rnn_k1", ["alg.LPCQ_K=1"], None),
+    "lpcq_noctx": ("lpcq_rnn.py", "lpcq_rnn_lbf", "lpcq_rnn_noctx", ["alg.LPCQ_USE_CONTEXT=False"], None),
+    "lpcq_tdprior": ("lpcq_rnn.py", "lpcq_rnn_lbf", "lpcq_rnn_tdprior", ["alg.LPCQ_TD_WEIGHT=prior"], None),
 }
-SUFFIX = "" if PARAM_SHARING else "_ind"
+
+
+def sharing(m):
+    return PARAM_SHARING if ALGS[m][4] is None else ALGS[m][4]
 
 
 def alg_name(m):
@@ -108,7 +117,7 @@ def alg_name(m):
 
 
 def run_dir(job):
-    return CKPT / f"{alg_name(job[0])}{SUFFIX}_LBF_seed{job[1]}"
+    return CKPT / f"{alg_name(job[0])}{'' if sharing(job[0]) else '_ind'}_LBF_seed{job[1]}"
 
 
 def name(job):
@@ -117,13 +126,13 @@ def name(job):
 
 def command(job):
     m, seed = job
-    script, preset, _ = ALGS[m]
+    script, preset, _, extra, _ = ALGS[m]
     return [sys.executable, "run_baseline.py", script, f"+alg={preset}",
             f"++alg.ALG_NAME={alg_name(m)}", f"alg.ENV_KWARGS.sight={SIGHT}",
             f"alg.TOTAL_TIMESTEPS={TOTAL_TIMESTEPS}", f"SEED={seed}", "NUM_SEEDS=1",
-            f"PARAM_SHARING={PARAM_SHARING}", f"PROJECT={PROJECT}", "ENTITY=null",
+            f"PARAM_SHARING={sharing(m)}", f"PROJECT={PROJECT}", "ENTITY=null",
             "WANDB_MODE=offline", f"SAVE_PATH={WORK / 'models' / VARIANT}",
-            f"CHECKPOINT_DIR={CKPT}", f"CHECKPOINT_INTERVAL={CHECKPOINT_INTERVAL}"]
+            f"CHECKPOINT_DIR={CKPT}", f"CHECKPOINT_INTERVAL={CHECKPOINT_INTERVAL}", *extra]
 
 
 def launch(job, gpu):
@@ -144,6 +153,7 @@ def last_line(job):
         return "-"
 
 
+assert all(m in ALGS for m in METHODS), METHODS
 jobs = [(m, s) for s in SEEDS for m in METHODS]  # seed-major: every method gets seed 0 first
 queue = [j for j in jobs if progress(run_dir(j)) != float("inf")]
 print("to run:", [name(j) for j in queue], flush=True)
