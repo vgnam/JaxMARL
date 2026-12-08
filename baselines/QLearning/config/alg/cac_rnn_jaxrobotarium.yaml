@@ -1,0 +1,10 @@
+defaults:
+  - ql_rnn_jaxrobotarium
+  - _self_
+
+ALG_NAME: cac_rnn
+CAC_CONTEXTS: 3
+CAC_CONTEXT_WEIGHT: 0.1
+# Navigation: robot displacement in its observed x and y coordinates.
+CAC_OUTCOME: continuous
+CAC_INDICES: [0, 1]

@@ -712,7 +712,7 @@ def env_from_config(config):
     return env, env_name
 
 
-def single_run(config):
+def single_run(config, train_builder=make_train):
 
     config = {**config, **config["alg"]}  # merge the alg config with the main config
     print("Config:\n", OmegaConf.to_yaml(config))
@@ -740,7 +740,7 @@ def single_run(config):
 
     rngs = jax.random.split(rng, config["NUM_SEEDS"])
     runner_state = checkpointing.train(
-        config, make_train(config, env), rngs, ckpt_dir
+        config, train_builder(config, env), rngs, ckpt_dir
     )
     outs = {"runner_state": runner_state}
 

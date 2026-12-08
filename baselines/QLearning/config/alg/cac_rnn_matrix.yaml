@@ -1,0 +1,11 @@
+defaults:
+  - ql_rnn_matrix
+  - _self_
+
+ALG_NAME: cac_rnn
+CAC_CONTEXTS: 3
+CAC_CONTEXT_WEIGHT: 0.1
+# Binary outcomes: local observation changed, positive local reward.
+# One-shot games reset belief every turn and provide no nonterminal context examples.
+CAC_OUTCOME: binary
+CAC_INDICES: []

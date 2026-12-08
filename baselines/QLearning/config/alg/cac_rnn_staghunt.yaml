@@ -1,0 +1,10 @@
+defaults:
+  - ql_rnn_staghunt
+  - _self_
+
+ALG_NAME: cac_rnn
+CAC_CONTEXTS: 3
+CAC_CONTEXT_WEIGHT: 0.1
+# Binary outcomes: local observation changed, positive local reward.
+CAC_OUTCOME: binary
+CAC_INDICES: []

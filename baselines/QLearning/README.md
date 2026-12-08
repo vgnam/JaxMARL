@@ -28,6 +28,23 @@ PQN-VDN supports:
 
 ❗ TransfQMix and Shaq still use an old implementation of the scripts and need refactoring to match the new format. 
 
+### Copula-Aware Contextual Learning (CAC)
+
+Run `python baselines/QLearning/cac_rnn.py +alg=cac_rnn_mpe` from the repository root.
+Other preset suffixes are `jaxrobotarium`, `lbf`, `matrix`, `mpp`, `overcooked`,
+`smax` and `staghunt`. Each agent trains its own recurrent Q function, copula
+dictionary and Markov transition matrix from contiguous local replay.
+
+`CAC_CONTEXTS` sets the number of regimes. Set it to 1 for a single-regime
+ablation. `CAC_CONTEXT_WEIGHT` weights the predictive negative log-likelihood
+in the TD objective. The continuous presets use changes in the local observation
+coordinates selected by `CAC_INDICES`, with conditional logistic margins.
+The binary presets model two events jointly, a change in local observation and
+a positive local reward. Auto-reset transitions train the terminal Q value and
+reset the filter. They are excluded from the context likelihood because their
+next observation belongs to a new episode. In the one-shot matrix game this
+leaves the belief at its uniform prior for every decision.
+
 ### Fully decentralized: RAC, HC-RAC and I2Q
 
 These learners only use each agent's own local history, reward and actions, with

@@ -1,0 +1,10 @@
+defaults:
+  - ql_rnn_mpe
+  - _self_
+
+ALG_NAME: cac_rnn
+CAC_CONTEXTS: 3
+CAC_CONTEXT_WEIGHT: 0.1
+# Default simple_spread: change in relative x/y of the first observed teammate.
+CAC_OUTCOME: continuous
+CAC_INDICES: [10, 11]

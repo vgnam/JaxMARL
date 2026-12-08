@@ -1,0 +1,14 @@
+defaults:
+  - ql_cnn_overcooked
+  - _self_
+
+ALG_NAME: cac_rnn
+CAC_CONTEXTS: 3
+CAC_CONTEXT_WEIGHT: 0.1
+# Binary outcomes: local observation changed, positive local reward.
+CAC_OUTCOME: binary
+CAC_INDICES: []
+# Contiguous recurrent replay instead of the CNN single-step batch.
+NUM_STEPS: 400
+BUFFER_SIZE: 128
+BUFFER_BATCH_SIZE: 16
