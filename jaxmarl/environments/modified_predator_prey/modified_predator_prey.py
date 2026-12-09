@@ -28,6 +28,13 @@ Step:
    free cell. The episode only ends after ``episode_limit`` steps (QTRAN's
    ``--max_step 100``).
 
+``respawn_on_capture=False`` is a variant, not QTRAN's rule: a captured prey
+stays where it is, so predators that keep it surrounded are paid every step.
+Under QTRAN's rule a scripted pair of predators makes about 30 captures per
+100 steps, which cannot reach the returns of about 85 that DAC reports at
+P = 0; without respawn the same pair collects about 95. DAC's code is not
+public, so this variant is a hypothesis about their environment.
+
 Observation (``obs_type``):
 
 * ``"dac"`` (default): DAC's description, the predator's own coordinates and
@@ -91,6 +98,7 @@ class ModifiedPredatorPrey(MultiAgentEnv):
         reward_capture: float = 1.0,
         episode_limit: int = 100,
         obs_type: str = "dac",
+        respawn_on_capture: bool = True,
     ):
         """Defaults are QTRAN's / DAC's 2 predators, 1 prey, 5x5, P = 0.5."""
         super().__init__(num_agents=n_predators)
@@ -102,6 +110,7 @@ class ModifiedPredatorPrey(MultiAgentEnv):
         self.penalty = float(penalty)
         self.reward_capture = float(reward_capture)
         self.episode_limit = int(episode_limit)
+        self.respawn_on_capture = bool(respawn_on_capture)
         assert obs_type in ("dac", "state"), f"Unknown obs_type {obs_type!r}."
         self.obs_type = obs_type
 
@@ -214,7 +223,8 @@ class ModifiedPredatorPrey(MultiAgentEnv):
             new = self._sample_cell(jax.random.fold_in(k_respawn, j), free)
             return pos.at[e].set(jnp.where(captured[j], new, pos[e]))
 
-        pos = jax.lax.fori_loop(0, self.n_prey, respawn, pos)
+        if self.respawn_on_capture:
+            pos = jax.lax.fori_loop(0, self.n_prey, respawn, pos)
 
         step = state.step + 1
         done = step >= self.episode_limit
