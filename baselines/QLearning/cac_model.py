@@ -84,6 +84,9 @@ class CACNetwork(nn.Module):
     contexts: int
     mode: str
     dimensions: int = 2
+    # True: the context loss trains only the emission/copula/transition
+    # parameters, not the recurrent trunk that the Q head reads.
+    detach: bool = False
 
     def setup(self):
         self.gru = nn.GRUCell(self.hidden)
@@ -116,7 +119,8 @@ class CACNetwork(nn.Module):
 
     def observe(self, hidden, belief, action, reward, outcome, done):
         action_vec = jax.nn.one_hot(action, self.actions)
-        v = jnp.concatenate((hidden, action_vec), axis=-1)
+        trunk = jax.lax.stop_gradient(hidden) if self.detach else hidden
+        v = jnp.concatenate((trunk, action_vec), axis=-1)
         marginal = self.margins(nn.relu(self.emission_hidden(v)))
         if self.dimensions == 2:
             dependence = 0.98 * jnp.tanh(self.raw_rho)

@@ -2,6 +2,14 @@
 
 Example: python baselines/QLearning/cac_rnn.py +alg=cac_rnn_mpe
 Each row of each agent's replay is a local trajectory starting at an env reset.
+
+PARAM_SHARING (default False): one network and optimizer for all agents, trained
+on the pooled local trajectories of every agent (the JaxMARL IQL convention; the
+rollout manager appends a one-hot agent ID to each observation). Memories and
+beliefs stay per agent. CAC_DOUBLE_Q selects the next action with the online
+network, as iql_rnn does. CAC_DETACH_CONTEXT stops the context loss at the
+recurrent trunk. CAC_CONTEXT_BALANCE rescales the context loss every step to
+CAC_CONTEXT_WEIGHT times the TD loss, independent of the reward scale.
 """
 
 from typing import NamedTuple
@@ -67,7 +75,14 @@ def make_train(config, env):
                 "CAC_INDICES must select at least two distinct local observation coordinates."
             )
     dimensions = len(indices) if mode == "continuous" else 2
-    net = CACNetwork(n_actions, hidden, contexts, mode, dimensions)
+    sharing = bool(config.get("PARAM_SHARING", False))
+    double_q = bool(config.get("CAC_DOUBLE_Q", False))
+    balance = bool(config.get("CAC_CONTEXT_BALANCE", False))
+    net = CACNetwork(
+        n_actions, hidden, contexts, mode, dimensions,
+        bool(config.get("CAC_DETACH_CONTEXT", False)),
+    )
+    axis = None if sharing else 0  # vmap axis of the parameters over agents
 
     def memory(n):
         return initial_memory(n, hidden, contexts, n_actions)
@@ -98,9 +113,10 @@ def make_train(config, env):
             obs, state, carry, key = loop
             key, action_key, step_key = jax.random.split(key, 3)
             available = stack(wrapper.get_valid_actions(state.env_state)).astype(bool)
-            h, q = jax.vmap(lambda p, m, o: net.apply(p, m, o, method=net.decide))(
-                params, carry, obs
-            )
+            h, q = jax.vmap(
+                lambda p, m, o: net.apply(p, m, o, method=net.decide),
+                in_axes=(axis, 0, 0),
+            )(params, carry, obs)
 
             def choose(k, values, mask):
                 random_key, explore_key = jax.random.split(k)
@@ -126,9 +142,10 @@ def make_train(config, env):
             reward = stack(rewards).astype(jnp.float32)
             done = stack(dones).astype(bool) | dones["__all__"][None]
             outcome = local_outcome(obs, next_obs, reward, mode, indices)
-            carry, _ = jax.vmap(lambda p, *x: net.apply(p, *x, method=net.observe))(
-                params, h, carry.belief, actions, reward, outcome, done
-            )
+            carry, _ = jax.vmap(
+                lambda p, *x: net.apply(p, *x, method=net.observe),
+                in_axes=(axis, 0, 0, 0, 0, 0, 0),
+            )(params, h, carry.belief, actions, reward, outcome, done)
             return (next_obs, state, carry, key), (
                 Trajectory(obs, available, actions, reward, done),
                 info,
@@ -157,21 +174,31 @@ def make_train(config, env):
                 return net.apply(p, carry, *data)
 
             last, (q, nll) = jax.lax.scan(
-                step, memory(batch), (obs[:-1], action, reward, outcome, done)
+                step, memory(obs.shape[1]), (obs[:-1], action, reward, outcome, done)
             )
             _, final_q = net.apply(p, last, obs[-1], method=net.decide)
             return jnp.concatenate((q, final_q[None])), nll
 
         q, nll = unroll(params)
         target_q, _ = unroll(target)
-        best = jnp.max(jnp.where(available[1:], target_q[1:], -jnp.inf), axis=-1)
+        if double_q:
+            pick = jnp.argmax(jnp.where(available[1:], q[1:], -jnp.inf), axis=-1)
+            best = jnp.take_along_axis(target_q[1:], pick[..., None], axis=-1)[..., 0]
+        else:
+            best = jnp.max(jnp.where(available[1:], target_q[1:], -jnp.inf), axis=-1)
         td_target = config.get("REW_SCALE", 1) * reward + jnp.where(
             done, 0, config["GAMMA"] * best
         )
         chosen = jnp.take_along_axis(q[:-1], action[..., None], axis=-1)[..., 0]
         td = jnp.mean(jnp.square(chosen - jax.lax.stop_gradient(td_target)))
         context = nll.sum() / jnp.maximum((~done).sum(), 1)
-        return td + config["CAC_CONTEXT_WEIGHT"] * context, (td, context)
+        weight = config["CAC_CONTEXT_WEIGHT"]
+        if balance:
+            # the context term always equals CAC_CONTEXT_WEIGHT times the TD loss
+            weight = weight * jax.lax.stop_gradient(
+                td / jnp.maximum(jnp.abs(context), 1e-8)
+            )
+        return td + weight * context, (td, context)
 
     def train_agent(state, traj):
         (_, metrics), grad = jax.value_and_grad(loss_fn, has_aux=True)(
@@ -197,7 +224,10 @@ def make_train(config, env):
     def train(key, runner_state=None, num_updates=None):
         if runner_state is None:
             key, init_key = jax.random.split(key)
-            learners = jax.vmap(initialize)(jax.random.split(init_key, count))
+            if sharing:
+                learners = initialize(init_key)
+            else:
+                learners = jax.vmap(initialize)(jax.random.split(init_key, count))
 
             def zeros(length, features=(), dtype=jnp.float32):
                 return jnp.zeros((count, capacity, length, *features), dtype)
@@ -232,6 +262,13 @@ def make_train(config, env):
             env_step = (index + 1) * envs * steps
 
             def epoch(state, k):
+                if sharing:
+                    # the same episodes for every agent, pooled into one batch
+                    ids = jax.random.randint(k, (batch,), 0, filled)
+                    minibatch = jax.tree.map(
+                        lambda buf: buf[:, ids].reshape(-1, *buf.shape[2:]), replay
+                    )
+                    return train_agent(state, minibatch)
                 ids = jax.vmap(lambda r: jax.random.randint(r, (batch,), 0, filled))(
                     jax.random.split(k, count)
                 )
@@ -243,7 +280,7 @@ def make_train(config, env):
             learners, losses = jax.lax.cond(
                 (filled >= batch) & (env_step >= config["LEARNING_STARTS"]),
                 lambda s: jax.lax.scan(epoch, s, jax.random.split(learn_key, epochs)),
-                lambda s: (s, jnp.zeros((epochs, count, 2))),
+                lambda s: (s, jnp.zeros((epochs, 2) if sharing else (epochs, count, 2))),
                 learners,
             )
             learners = jax.lax.cond(
@@ -257,7 +294,7 @@ def make_train(config, env):
             metrics = dict(
                 env_step=env_step,
                 update_steps=index + 1,
-                grad_steps=learners.step[0],
+                grad_steps=learners.step if sharing else learners.step[0],
                 td_loss=losses[..., 0].mean(),
                 context_nll=losses[..., 1].mean(),
             )

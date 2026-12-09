@@ -45,6 +45,20 @@ reset the filter. They are excluded from the context likelihood because their
 next observation belongs to a new episode. In the one-shot matrix game this
 leaves the belief at its uniform prior for every decision.
 
+Optional switches, all off by default:
+
+- `PARAM_SHARING=True`: one network and optimizer for all agents, trained on the
+  pooled local trajectories (the IQL convention, with one-hot agent IDs in the
+  observation). Memories and beliefs stay per agent.
+- `CAC_DETACH_CONTEXT=True`: the context likelihood trains only the emission,
+  copula and transition parameters, not the recurrent trunk read by the Q head.
+- `CAC_CONTEXT_BALANCE=True`: rescale the context term every step so that it
+  equals `CAC_CONTEXT_WEIGHT` times the TD loss. With a fixed weight of 0.1 the
+  context term is about 20 times the TD loss on LBF (episode return at most 1)
+  but about equal to it on ModifiedPredatorPrey.
+- `CAC_DOUBLE_Q=True`: select the bootstrap action with the online network, as
+  `iql_rnn` does.
+
 ### Fully decentralized: RAC, HC-RAC and I2Q
 
 These learners only use each agent's own local history, reward and actions, with

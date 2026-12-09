@@ -108,6 +108,49 @@ class CACTests(unittest.TestCase):
                     all(np.isfinite(v).all() for v in jax.tree.leaves(state.params))
                 )
 
+    def test_detached_context_leaves_trunk(self):
+        model = CACNetwork(2, 8, 2, "binary", detach=True)
+        mem = initial_memory(2, 8, 2, 2)
+        args = (mem, jnp.ones((2, 4)), jnp.ones(2, int), jnp.zeros(2))
+        outcomes, done = jnp.ones((2, 2)), jnp.zeros(2, bool)
+        p = model.init(jax.random.PRNGKey(3), *args, outcomes, done)
+        grads = jax.grad(
+            lambda params: model.apply(params, *args, outcomes, done)[1][1].sum()
+        )(p)["params"]
+        for name in ("gru", "encoder", "value", "value_hidden"):
+            for leaf in jax.tree.leaves(grads[name]):
+                np.testing.assert_array_equal(leaf, 0.0)
+        self.assertGreater(
+            sum(float(jnp.abs(g).sum()) for g in jax.tree.leaves(grads["margins"])), 0.0
+        )
+
+    def test_shared_training_smoke(self):
+        config_dir = str(Path(__file__).resolve().parent / "config")
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            cfg = OmegaConf.to_container(
+                compose(config_name="config", overrides=["+alg=cac_rnn_lbf"])
+            )
+        cfg.update(cfg.pop("alg"))
+        cfg.update(
+            NUM_ENVS=2, NUM_STEPS=3, BUFFER_SIZE=4, BUFFER_BATCH_SIZE=2, NUM_EPOCHS=2,
+            HIDDEN_SIZE=8, TOTAL_TIMESTEPS=18, LEARNING_STARTS=0, TEST_NUM_ENVS=1,
+            TEST_NUM_STEPS=3, TEST_INTERVAL=1.0 / 3, EPS_DECAY_STEPS=None,
+            PARAM_SHARING=True, CAC_DOUBLE_Q=True, CAC_CONTEXT_BALANCE=True,
+            CAC_CONTEXT_WEIGHT=1.0,
+        )
+        cfg["ENV_KWARGS"]["max_episode_steps"] = 3
+        env, _ = env_from_config(cfg)
+        result = jax.jit(make_train(cfg, env))(jax.random.PRNGKey(5))
+        state, _, index, _ = result["runner_state"]
+        self.assertEqual(int(index), 3)
+        self.assertEqual(int(state.step), 6)  # one shared optimizer: 2 epochs x 3 updates
+        # one parameter set, not one per agent
+        self.assertEqual(
+            state.params["params"]["dependence"].shape, (cfg["CAC_CONTEXTS"],)
+        )
+        for key in ("td_loss", "context_nll", "test_returned_episode_returns"):
+            self.assertTrue(np.isfinite(result["metrics"][key]).all(), key)
+
 
 if __name__ == "__main__":
     unittest.main()
