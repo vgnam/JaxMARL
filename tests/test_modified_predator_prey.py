@@ -98,6 +98,17 @@ def test_capture_pays_and_respawns():
         assert not bool(dones["__all__"])
 
 
+def test_capture_without_respawn_pays_every_step():
+    env = make("ModifiedPredatorPrey", penalty=0.5, respawn_on_capture=False)
+    # cornered prey that cannot move: kept surrounded, it pays +1 on every step
+    s = _state([[0, 1], [1, 0], [0, 0]])
+    for key in range(3):
+        _, s, rew, _, info = _step(env, s, [STAY, STAY], key)
+        assert float(rew[env.agents[0]]) == 1.0
+        assert np.array_equal(np.asarray(s.pos), [[0, 1], [1, 0], [0, 0]])
+    assert int(info["captures"][0]) == 3
+
+
 def test_sole_hunt_is_punished():
     env = make("ModifiedPredatorPrey", penalty=0.3)
     # wherever the prey goes it ends next to exactly one predator
