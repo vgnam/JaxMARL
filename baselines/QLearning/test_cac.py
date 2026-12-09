@@ -89,6 +89,7 @@ class CACTests(unittest.TestCase):
                     TEST_NUM_ENVS=1,
                     TEST_NUM_STEPS=3,
                     TEST_INTERVAL=1.0 / 3,
+                    PARAM_SHARING=False,
                 )
                 cfg["ENV_KWARGS"]["max_steps" if task == "mpe" else "episode_limit"] = 3
                 env, _ = env_from_config(cfg)
@@ -96,6 +97,7 @@ class CACTests(unittest.TestCase):
                 result = jax.jit(train)(jax.random.PRNGKey(23))
                 state, _, index, _ = result["runner_state"]
                 self.assertEqual(int(index), 3)
+                self.assertEqual(state.step.shape, (len(env.agents),))
                 np.testing.assert_array_equal(state.step, np.full(len(env.agents), 3))
                 for key in ("td_loss", "context_nll", "test_returned_episode_returns"):
                     self.assertTrue(np.isfinite(result["metrics"][key]).all(), key)

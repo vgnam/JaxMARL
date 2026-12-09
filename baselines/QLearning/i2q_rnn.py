@@ -40,6 +40,7 @@ from omegaconf import OmegaConf
 import wandb
 
 import checkpointing
+import param_sharing
 import schedules
 from flat_buffer import FlatTrajectoryBuffer
 from jaxmarl import make
@@ -251,13 +252,18 @@ def make_train(config, env):
         def create_agent(rng):
             rng_q, rng_ss, rng_v = jax.random.split(rng, 3)
             init_hs = ScannedRNN.initialize_carry(H, 1)
-            q_params = network.init(
-                rng_q,
-                init_hs,
-                jnp.zeros(
-                    (1, 1, wrapped_env.obs_size + (n_actions if obs_last_action else 0))
+            q_params = param_sharing.init_agents(
+                lambda k: network.init(
+                    k,
+                    init_hs,
+                    jnp.zeros(
+                        (1, 1, wrapped_env.obs_size + (n_actions if obs_last_action else 0))
+                    ),
+                    jnp.zeros((1, 1)),
                 ),
-                jnp.zeros((1, 1)),
+                rng_q,
+                n_agents,
+                config,
             )
             # One Q_ss / V per agent: stacked parameters, vmapped over agents.
             dummy_h = jnp.zeros((1, H))
@@ -290,7 +296,8 @@ def make_train(config, env):
         rng, _rng = jax.random.split(rng)
         train_state, qss_state, vs_state = create_agent(_rng)
 
-        apply_q = jax.vmap(network.apply, in_axes=(None, 0, 0, 0))  # shared params
+        # shared Q params (default) or one Q network per agent (PARAM_SHARING=False)
+        apply_q = param_sharing.agents_vmap(network.apply, config, 0, 0, 0)
         apply_qss = jax.vmap(qss.apply, in_axes=(0, 0, 0))  # per-agent params
         apply_vs = jax.vmap(vs.apply, in_axes=(0, 0))
 
@@ -712,7 +719,7 @@ def single_run(config):
     config = {**config, **config["alg"]}  # merge the alg config with the main config
     print("Config:\n", OmegaConf.to_yaml(config))
 
-    alg_name = config.get("ALG_NAME", "i2q_rnn")
+    alg_name = config.get("ALG_NAME", "i2q_rnn") + param_sharing.tag(config)
     env, env_name = env_from_config(copy.deepcopy(config))
 
     ckpt_dir = checkpointing.checkpoint_dir(config, alg_name, env_name)

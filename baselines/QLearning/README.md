@@ -45,11 +45,15 @@ reset the filter. They are excluded from the context likelihood because their
 next observation belongs to a new episode. In the one-shot matrix game this
 leaves the belief at its uniform prior for every decision.
 
+Parameter sharing follows the global `PARAM_SHARING` flag (default `True`, see
+"Shared vs per-agent networks" below): one network and optimizer for all agents,
+trained on the pooled local trajectories (the IQL convention, with one-hot agent
+IDs in the observation); memories and beliefs stay per agent.
+`PARAM_SHARING=False` gives every agent its own network, filter and optimizer
+(run name suffix `_ind`; CAC runs before this default changed were per agent).
+
 Optional switches, all off by default:
 
-- `PARAM_SHARING=True`: one network and optimizer for all agents, trained on the
-  pooled local trajectories (the IQL convention, with one-hot agent IDs in the
-  observation). Memories and beliefs stay per agent.
 - `CAC_DETACH_CONTEXT=True`: the context likelihood trains only the emission,
   copula and transition parameters, not the recurrent trunk read by the Q head.
 - `CAC_CONTEXT_BALANCE=True`: rescale the context term every step so that it
@@ -258,6 +262,25 @@ python baselines/QLearning/rac_rnn.py +alg=rac_rnn_smax CHECKPOINT_DIR=checkpoin
 after another in a single background queue under `flock`, retrying each from its
 checkpoint on a crash and skipping finished ones. Run it again, or from
 `crontab @reboot`, after a reboot.
+
+#### Shared vs per-agent networks (`PARAM_SHARING`)
+
+By default every agent uses one shared Q network (the agent id one-hot is part
+of the observation). `PARAM_SHARING=False` gives every agent its own network:
+the parameters get a leading agent axis, are initialised from independent keys
+and are vmapped over the agents together with their inputs; the target network
+has the same structure and the run name gets the suffix `_ind`. Supported by the
+RNN learners `iql_rnn`, `vdn_rnn`, `qmix_rnn`, `i2q_rnn`,
+`pqn_vdn_rnn` (per-agent batch-norm statistics too), `rac_rnn` (agent, twin and
+policy teacher) and `cac_rnn` (Q network, context filter and optimizer). The
+QMIX mixer and RAC's context labeler stay shared; I2Q's Q_ss and V are already
+per agent. All agents still share one optimiser, so global-norm gradient
+clipping is joint. Saved parameters of a per-agent run carry the agent axis.
+
+```bash
+python baselines/QLearning/iql_rnn.py +alg=ql_rnn_smax PARAM_SHARING=False
+python baselines/QLearning/scripts/check_param_sharing.py   # smoke check, both modes
+```
 
 
 ## ⚙️ Implementation Details

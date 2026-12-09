@@ -4,6 +4,10 @@
 
 "HYP_TUNE": False # perform hyp tune
 
+# True: one Q network shared by all agents (JaxMARL default, agent id in the input).
+# False: every agent has its own network (see param_sharing.py).
+"PARAM_SHARING": True
+
 # wandb params
 "ENTITY": ""
 "PROJECT": ""

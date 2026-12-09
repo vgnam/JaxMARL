@@ -3,10 +3,11 @@
 Example: python baselines/QLearning/cac_rnn.py +alg=cac_rnn_mpe
 Each row of each agent's replay is a local trajectory starting at an env reset.
 
-PARAM_SHARING (default False): one network and optimizer for all agents, trained
+PARAM_SHARING (config.yaml, default True): one network and optimizer for all agents, trained
 on the pooled local trajectories of every agent (the JaxMARL IQL convention; the
 rollout manager appends a one-hot agent ID to each observation). Memories and
-beliefs stay per agent. CAC_DOUBLE_Q selects the next action with the online
+beliefs stay per agent. PARAM_SHARING=False gives every agent its own network,
+filter and optimizer (run name suffix _ind). CAC_DOUBLE_Q selects the next action with the online
 network, as iql_rnn does. CAC_DETACH_CONTEXT stops the context loss at the
 recurrent trunk. CAC_CONTEXT_BALANCE rescales the context loss every step to
 CAC_CONTEXT_WEIGHT times the TD loss, independent of the reward scale.
@@ -75,7 +76,7 @@ def make_train(config, env):
                 "CAC_INDICES must select at least two distinct local observation coordinates."
             )
     dimensions = len(indices) if mode == "continuous" else 2
-    sharing = bool(config.get("PARAM_SHARING", False))
+    sharing = bool(config.get("PARAM_SHARING", True))
     double_q = bool(config.get("CAC_DOUBLE_Q", False))
     balance = bool(config.get("CAC_CONTEXT_BALANCE", False))
     net = CACNetwork(
