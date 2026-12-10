@@ -63,6 +63,10 @@ Optional switches, all off by default:
 - `CAC_DOUBLE_Q=True`: select the bootstrap action with the online network, as
   `iql_rnn` does.
 
+`OPTIMIZER` (`radam` by default, `adam` or `rmsprop`) works as in `iql_rnn`.
+The LBF presets (`ql`, `i2q`, `rac`, `hcrac` and `cac_rnn_lbf`) use `rmsprop`
+(alpha 0.99, eps 1e-5), as PyMARL and EPyMARL do.
+
 ### Fully decentralized: RAC, HC-RAC and I2Q
 
 These learners only use each agent's own local history, reward and actions, with

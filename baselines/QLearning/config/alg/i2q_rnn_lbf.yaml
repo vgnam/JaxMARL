@@ -20,7 +20,7 @@
 "LEARNING_STARTS": 10000 # timesteps
 "LR_LINEAR_DECAY": True
 "GAMMA": 0.99
-"OPTIMIZER": "radam" # radam (as iql_rnn), adam or rmsprop (RAC paper)
+"OPTIMIZER": "rmsprop" # as PyMARL/EPyMARL; radam or adam also accepted
 
 # I2Q (Jiang & Lu, NeurIPS 2022), defaults from the authors' SMAC config.
 "I2Q_LAMBDA": 0.2

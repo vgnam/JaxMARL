@@ -92,9 +92,16 @@ def make_train(config, env):
     lr = config["LR"]
     if config.get("LR_LINEAR_DECAY", False):
         lr = optax.linear_schedule(lr, 1e-10, epochs * updates)
-    optimizer = optax.chain(
-        optax.clip_by_global_norm(config["MAX_GRAD_NORM"]), optax.radam(lr)
-    )
+    opt_name = str(config.get("OPTIMIZER", "radam")).lower()
+    if opt_name == "radam":
+        opt = optax.radam(lr)
+    elif opt_name == "adam":
+        opt = optax.adam(lr)
+    elif opt_name == "rmsprop":  # PyMARL: RMSprop(alpha=0.99, eps=1e-5)
+        opt = optax.rmsprop(lr, decay=0.99, eps=1e-5)
+    else:
+        raise ValueError(f"OPTIMIZER must be radam, adam or rmsprop, got {opt_name!r}.")
+    optimizer = optax.chain(optax.clip_by_global_norm(config["MAX_GRAD_NORM"]), opt)
     eps = optax.linear_schedule(
         config["EPS_START"],
         config["EPS_FINISH"],

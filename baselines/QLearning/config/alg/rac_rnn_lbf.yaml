@@ -20,7 +20,7 @@
 "LEARNING_STARTS": 10000 # timesteps
 "LR_LINEAR_DECAY": True
 "GAMMA": 0.99
-"OPTIMIZER": "radam" # radam (as iql_rnn), adam or rmsprop (RAC paper)
+"OPTIMIZER": "rmsprop" # as PyMARL/EPyMARL and the RAC paper; radam or adam also accepted
 
 # RAC
 "CONTEXT_LABELER": "return_bins" # one-hot bin of the episode return
