@@ -137,8 +137,11 @@ class CACNetwork(nn.Module):
         if self.mode == "binary":
             log_margin = 0.0
             evidence = binary_log_mass(outcome, marginal, dependence)
+            # P(reward > 0 | local history, action): the copula keeps the marginals
+            attainable = nn.sigmoid(marginal[..., 1])
         else:
             log_margin, evidence = continuous_log_terms(outcome, marginal, dependence)
+            attainable = jnp.zeros(marginal.shape[:-1])
         joint = jnp.log(jnp.maximum(belief, 1e-30)) + evidence
         log_pred = log_margin + logsumexp(joint, axis=-1)
         next_belief = nn.softmax(joint) @ nn.softmax(self.transition, axis=-1)
@@ -149,11 +152,11 @@ class CACNetwork(nn.Module):
             jnp.where(done[..., None], 0, action_vec),
             jnp.where(done, 0, reward)[..., None],
         )
-        return carry, jnp.where(done, 0, -log_pred)
+        return carry, (jnp.where(done, 0, -log_pred), attainable)
 
     def __call__(self, memory, obs, action, reward, outcome, done):
         hidden, q = self.decide(memory, obs)
-        following, nll = self.observe(
+        following, (nll, attainable) = self.observe(
             hidden, memory.belief, action, reward, outcome, done
         )
-        return following, (q, nll)
+        return following, (q, nll, attainable, memory.belief)

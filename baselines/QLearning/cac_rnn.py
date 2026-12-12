@@ -11,8 +11,15 @@ filter and optimizer (run name suffix _ind). CAC_DOUBLE_Q selects the next actio
 network, as iql_rnn does. CAC_DETACH_CONTEXT stops the context loss at the
 recurrent trunk. CAC_CONTEXT_BALANCE rescales the context loss every step to
 CAC_CONTEXT_WEIGHT times the TD loss, independent of the reward scale.
+
+CAC_LENIENCY (default 0 = off) forgives that share of every negative TD error, as in
+hysteretic Q-learning (weight 1 - CAC_LENIENCY on the squared error). With
+CAC_LENIENCY_GATE=outcome the share is multiplied by 1 - exp(-CAC_LENIENCY_TRIES * p),
+where p = P(reward > 0 | local history, action) from the agent's own outcome model:
+only failures of actions that the model has seen pay off are blamed on the others.
 """
 
+import math
 from typing import NamedTuple
 
 import hydra
@@ -79,6 +86,16 @@ def make_train(config, env):
     sharing = bool(config.get("PARAM_SHARING", True))
     double_q = bool(config.get("CAC_DOUBLE_Q", False))
     balance = bool(config.get("CAC_CONTEXT_BALANCE", False))
+    leniency = float(config.get("CAC_LENIENCY", 0.0))
+    gate_mode = str(config.get("CAC_LENIENCY_GATE", "constant"))
+    tries = float(config.get("CAC_LENIENCY_TRIES", 100))
+    if not 0 <= leniency <= 1 or gate_mode not in ("constant", "outcome") or tries <= 0:
+        raise ValueError(
+            "CAC_LENIENCY must be in [0, 1], CAC_LENIENCY_GATE constant or outcome, "
+            "CAC_LENIENCY_TRIES > 0."
+        )
+    if leniency > 0 and gate_mode == "outcome" and mode != "binary":
+        raise ValueError("CAC_LENIENCY_GATE=outcome needs CAC_OUTCOME=binary.")
     net = CACNetwork(
         n_actions, hidden, contexts, mode, dimensions,
         bool(config.get("CAC_DETACH_CONTEXT", False)),
@@ -181,14 +198,14 @@ def make_train(config, env):
             def step(carry, data):
                 return net.apply(p, carry, *data)
 
-            last, (q, nll) = jax.lax.scan(
+            last, (q, nll, attainable, belief) = jax.lax.scan(
                 step, memory(obs.shape[1]), (obs[:-1], action, reward, outcome, done)
             )
             _, final_q = net.apply(p, last, obs[-1], method=net.decide)
-            return jnp.concatenate((q, final_q[None])), nll
+            return jnp.concatenate((q, final_q[None])), nll, attainable, belief
 
-        q, nll = unroll(params)
-        target_q, _ = unroll(target)
+        q, nll, attainable, belief = unroll(params)
+        target_q = unroll(target)[0]
         if double_q:
             pick = jnp.argmax(jnp.where(available[1:], q[1:], -jnp.inf), axis=-1)
             best = jnp.take_along_axis(target_q[1:], pick[..., None], axis=-1)[..., 0]
@@ -198,15 +215,34 @@ def make_train(config, env):
             done, 0, config["GAMMA"] * best
         )
         chosen = jnp.take_along_axis(q[:-1], action[..., None], axis=-1)[..., 0]
-        td = jnp.mean(jnp.square(chosen - jax.lax.stop_gradient(td_target)))
+        error = jax.lax.stop_gradient(td_target) - chosen
+        if leniency > 0:
+            # Share of a negative TD error that is forgiven. "outcome": the chance that
+            # this action would have been rewarded at least once in `tries` attempts,
+            # under the agent's own outcome model (Poisson approximation).
+            gate = 1.0 if gate_mode == "constant" else 1.0 - jnp.exp(-tries * attainable)
+            forgiven = jax.lax.stop_gradient(
+                jnp.where(error < 0, leniency * gate, 0.0)
+            )
+        else:
+            forgiven = jnp.zeros_like(error)
+        td = jnp.mean((1.0 - forgiven) * jnp.square(error))
         context = nll.sum() / jnp.maximum((~done).sum(), 1)
+        entropy = -(belief * jnp.log(jnp.maximum(belief, 1e-30))).sum(-1).mean()
+        entropy = entropy / math.log(max(contexts, 2))  # 1 = uniform belief
         weight = config["CAC_CONTEXT_WEIGHT"]
         if balance:
             # the context term always equals CAC_CONTEXT_WEIGHT times the TD loss
             weight = weight * jax.lax.stop_gradient(
                 td / jnp.maximum(jnp.abs(context), 1e-8)
             )
-        return td + weight * context, (td, context)
+        return td + weight * context, (
+            td,
+            context,
+            forgiven.mean(),
+            attainable.mean(),
+            entropy,
+        )
 
     def train_agent(state, traj):
         (_, metrics), grad = jax.value_and_grad(loss_fn, has_aux=True)(
@@ -288,7 +324,7 @@ def make_train(config, env):
             learners, losses = jax.lax.cond(
                 (filled >= batch) & (env_step >= config["LEARNING_STARTS"]),
                 lambda s: jax.lax.scan(epoch, s, jax.random.split(learn_key, epochs)),
-                lambda s: (s, jnp.zeros((epochs, 2) if sharing else (epochs, count, 2))),
+                lambda s: (s, jnp.zeros((epochs, 5) if sharing else (epochs, count, 5))),
                 learners,
             )
             learners = jax.lax.cond(
@@ -305,6 +341,9 @@ def make_train(config, env):
                 grad_steps=learners.step if sharing else learners.step[0],
                 td_loss=losses[..., 0].mean(),
                 context_nll=losses[..., 1].mean(),
+                forgiven=losses[..., 2].mean(),
+                attainable=losses[..., 3].mean(),
+                belief_entropy=losses[..., 4].mean(),
             )
             metrics.update(jax.tree.map(jnp.mean, infos))
             if config.get("TEST_DURING_TRAINING", True):
