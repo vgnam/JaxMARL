@@ -207,12 +207,14 @@ class World:
         c0, c1, c2 = s // (self.C * self.C), (s // self.C) % self.C, s % self.C
         return (c0 != c1) & (c0 != c2) & (c1 != c2)
 
-    def optimum(self, conf, plan_slip=None):
+    def optimum(self, conf, plan_slip=None, plan_gamma=None):
         """Finite-horizon team-optimal expected return from the uniform start (MPP-D).
 
         With slip the backup averages over which predators are replaced by STAY. `plan_slip`
         (default: the true slip) is the slip the planner believes in: plan_slip=0 gives the
-        return, under the true slip, of the plan that is optimal when nobody slips."""
+        return, under the true slip, of the plan that is optimal when nobody slips. `plan_gamma`
+        makes the planner stationary and discounted (what a Q-learner with that discount converges
+        to) instead of finite-horizon; the score is always the undiscounted H-step return."""
         assert self.dynamics == "D"
         m, C, S = self.m, self.C, self.S
         P = self.env.penalty
@@ -239,7 +241,7 @@ class World:
         rew = np.where(cap, 1.0, np.where(cnt == 1, -P, 0.0))  # (S, A, A, 5)
         base = n0[..., None] * C * C + n1[..., None] * C  # (S, A, A, 1)
         nxt = base + prey2
-        def backup(V, p):
+        def backup(V, p, g=1.0):
             Vg = V.reshape(C, C, C)
             tot = Vg.sum(-1)  # sum over prey cells for fixed predator cells
             # respawn on a free cell: not the two predators, not the old prey cell
@@ -250,7 +252,7 @@ class World:
             )
             vresp = (tot[n0[..., None], n1[..., None]] - excl) / (C - 3)
             cont = np.where(cap, vresp, V[nxt])
-            q = (rew + cont).mean(-1)  # prey move uniform; (S, A, A)
+            q = (rew + g * cont).mean(-1)  # prey move uniform; (S, A, A)
             if p:  # each predator's move is replaced by STAY with probability p, independently
                 q = ((1 - p) ** 2 * q + p * (1 - p) * (q[:, STAY, None, :] + q[:, :, STAY, None])
                      + p * p * q[:, STAY, STAY, None, None])
@@ -258,6 +260,18 @@ class World:
 
         V = np.zeros(S)
         Vp = np.zeros(S)  # the planner's own recursion when it believes in another slip
+        ps = self.slip if plan_slip is None else plan_slip
+        if plan_gamma is not None:
+            for _ in range(5000):
+                Vn = np.where(valid, backup(Vp, ps, plan_gamma).max(-1), 0.0)
+                done = np.abs(Vn - Vp).max() < 1e-10
+                Vp = Vn
+                if done:
+                    break
+            pick = backup(Vp, ps, plan_gamma).argmax(-1)
+            for _ in range(self.H):
+                V = np.where(valid, backup(V, self.slip)[np.arange(S), pick], 0.0)
+            return float(V[valid].mean())
         for _ in range(self.H):
             Qt = backup(V, self.slip)
             if plan_slip is None:
