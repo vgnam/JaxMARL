@@ -8,6 +8,25 @@ penalty P, no-respawn variant reproduces DAC's scale), Pursuit/StagHunt (penalty
 External baselines: IQL, I2Q, RAC (Li et al. NeurIPS 2025, "In-Context Fully Decentralized Cooperative
 MARL"), DAC (arXiv 2509.15519), hysteretic/lenient Q.
 
+## Standing guidance from the user (keep; applies to every proposal, review and write-up)
+
+- **2026-12-14, on comparing against Friend-Q:** "thế care đến friend Q làm gì, nó là CTDE mà" and
+  "CTDE thì hiển nhiên tốt hơn DTDE, bạn nên lưu cái đấy vào note".
+  - What it means for the work (my reading): a method that uses more information than the DTDE
+    setting allows (centralized training, shared parameters, a mixer, or seeing teammates' actions
+    as Friend-Q / JAL do) is expected to do better. Losing to it is not a finding, and beating it is
+    not required.
+  - Such methods are at most a **reference row / upper mark** ("how much does the missing
+    information cost"), clearly labelled as using extra information. They are never the opponent a
+    proposal is judged against, and a review should not grade a DTDE method on that comparison.
+  - The comparisons that count are **within DTDE**: IQL, hysteretic / lenient Q, Distributed Q,
+    I2Q / QSS, RAC, DAC, and the user's own methods; plus the exact optimum where it can be computed.
+  - Precision note (mine): Friend-Q is not CTDE in the strict sense (no centralized training), but it
+    needs the teammate's action, so it is outside "local information only" all the same.
+- Earlier standing constraints (2026-12-13/14): every method must be DTDE with each agent's context
+  network using local information only; exploration is plain epsilon-greedy as in IQL; do not modify
+  `rac_rnn.py` (it follows the original implementation).
+
 ## The user's methods
 
 ### CAC — Copula-Aware Contextual Q-learning
