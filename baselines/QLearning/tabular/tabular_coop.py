@@ -180,6 +180,11 @@ DEFAULTS = dict(
     # tfq
     n_min=3,
     eta=0.0,
+    # credible optimism (TFQ-C, see tabular_mpp.py): KL budget, init-free steps, belief forgetting
+    kappa=None,
+    step="const",
+    lam_b=0.05,
+    kappa_backup=True,
 )
 
 
@@ -213,7 +218,10 @@ class Algo:
     def init(self):
         S = self.S
         if self.kind in ("tfq", "jal"):
-            return dict(Q=jnp.zeros((S + 1, NA, NA)), N=jnp.zeros((S + 1, NA, NA)))
+            st = dict(Q=jnp.zeros((S + 1, NA, NA)), N=jnp.zeros((S + 1, NA, NA)))
+            if self.hp["kappa"] is not None:
+                st["B"] = jnp.ones((S + 1, NA))
+            return st
         st = dict(Q=jnp.zeros((S + 1, NA)))
         if self.kind == "lenient":
             st["T"] = jnp.full((S + 1, NA), self.hp["temp_init"])
@@ -229,6 +237,8 @@ class Algo:
             return jnp.argmax(st["Q"][s])
         hp = self.hp
         Q, N = st["Q"][s], st["N"][s]  # (own, other)
+        if hp["kappa"] is not None:
+            return jnp.argmax(self._cred_values(st, s))
         J = jnp.where(i == 0, Q, Q.T)  # joint table in global (a0, a1) order
         NJ = jnp.where(i == 0, N, N.T)
         ok = NJ >= hp["n_min"]
@@ -240,6 +250,15 @@ class Algo:
         a0, a1 = flat // NA, flat % NA
         return jnp.where(i == 0, a0, a1)
 
+    def _cred_values(self, st, s):
+        """(NA,) best expectation of Q(s, a, .) within kappa nats of the belief over the teammate."""
+        from tabular_mpp import _kl_optimistic
+
+        ok = st["N"][s] >= self.hp["n_min"]
+        ok = jnp.where(ok.any(), ok, True)
+        logw = jnp.log(st["B"][s])[None, :] + jnp.where(ok, 0.0, -jnp.inf)
+        return jax.vmap(_kl_optimistic, (0, 0, None))(logw, st["Q"][s], self.hp["kappa"])
+
     def update(self, st, key, s, a, x, r, s2, done):
         """One transition seen by this agent: own action a, teammate effect x."""
         hp, g = self.hp, self.hp["gamma"]
@@ -247,10 +266,18 @@ class Algo:
         if self.kind == "tfq":
             Q, N = st["Q"], st["N"]
             N = N.at[s, a, x].add(1.0)
-            boot = _gate_max(Q[s2], N[s2], hp["n_min"])
+            st = dict(st, N=N)
+            if hp["kappa"] is not None:
+                st["B"] = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
+            if hp["kappa"] is not None and hp["kappa_backup"]:
+                boot = self._cred_values(st, s2).max()
+            else:
+                boot = _gate_max(Q[s2], N[s2], hp["n_min"])
             y = r + g * nd * boot
-            Q = Q.at[s, a, x].add(hp["alpha"] * (y - Q[s, a, x]))
-            return dict(Q=Q, N=N)
+            lr = hp["alpha"]
+            if hp["step"] == "initfree":
+                lr = jnp.maximum(1.0 / N[s, a, x], lr)
+            return dict(st, Q=Q.at[s, a, x].add(lr * (y - Q[s, a, x])))
         if self.kind == "jal":
             Q, N = st["Q"], st["N"]
             N = N.at[s, a, x].add(1.0)
@@ -374,12 +401,19 @@ FAMILIES = {
         "bql_max": dict(lam=0.0, bql_alpha=1.0, alpha_e=0.02),  # Q = max(Q, Qe)
     },
     "friendq": {"friendq": dict(n_min=0)},  # Friend-Q (Littman 2001): TFQ without the count gate
+    "tfq_if": {"tfq_if": dict(step="initfree")},
+    "cred": {
+        "cred_k0.69": dict(step="initfree", kappa=0.693),
+        "cred_k0.2": dict(step="initfree", kappa=0.2),
+        "cred_k1.6": dict(step="initfree", kappa=1.609),
+        "credact_k0.69": dict(step="initfree", kappa=0.693, kappa_backup=False),
+    },
     "tfq": {
         "tfq": dict(eta=0.0),  # plain argmax
         "tfq_lex": dict(eta=0.5),  # configuration convention
     },
 }
-ALGOS = {v: ("tfq" if f == "friendq" else f, o) for f, vs in FAMILIES.items() for v, o in vs.items()}
+ALGOS = {v: ("tfq" if f in ("friendq", "tfq_if", "cred") else f, o) for f, vs in FAMILIES.items() for v, o in vs.items()}
 FAMILY_OF = {v: f for f, vs in FAMILIES.items() for v in vs}
 
 

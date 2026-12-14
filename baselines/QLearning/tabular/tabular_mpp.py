@@ -150,6 +150,45 @@ class World:
             d[..., j] = np.argmax((dr[..., None] == mv[:, 0]) & (dc[..., None] == mv[:, 1]), -1)
         return d
 
+    def afterstate_table(self):
+        """(S, 2, NA, NA) int: index of the afterstate (predators' cells after the move,
+        prey still on its old cell) when agent i is displaced by d_own and its teammate
+        by x. Pure geometry (cell + displacement), not a model of who gets blocked.
+        Off-grid entries are clipped; they are never used (never observed)."""
+        m, C = self.m, self.C
+        s = np.arange(self.S)
+        cells = np.stack([s // (C * C), (s // C) % C], -1)  # (S, 2)
+        mv = np.asarray(_MOVES)
+        r = cells // m
+        c = cells % m
+        nr = np.clip(r[:, :, None] + mv[None, None, :, 0], 0, m - 1)  # (S, 2, NA)
+        nc = np.clip(c[:, :, None] + mv[None, None, :, 1], 0, m - 1)
+        nxt = nr * m + nc  # next cell of predator j under displacement d
+        zt = np.zeros((self.S, 2, NA, NA), np.int32)
+        prey = s % C
+        for i in range(2):
+            own, mate = nxt[:, i, :, None], nxt[:, 1 - i, None, :]
+            c0, c1 = (own, mate) if i == 0 else (mate, own)
+            zt[:, i] = c0 * C * C + c1 * C + prey[:, None, None]
+        return zt
+
+    def kinematics_tables(self, conf):
+        """Known predator kinematics from each agent's view: FE[s, i, a_i, x] = the
+        teammate displacement x is jointly feasible with a_i; DK[s, i, a_i, x] = agent
+        i's own displacement in that case. (Oracle for the feasible set F(s, a_i).)"""
+        d = self.displacement_table(conf)  # (S, NA, NA, 2)
+        fe = np.zeros((self.S, 2, NA, NA), bool)
+        dk = np.zeros((self.S, 2, NA, NA), np.int32)
+        s = np.arange(self.S)
+        for a0 in range(NA):
+            for a1 in range(NA):
+                d0, d1 = d[:, a0, a1, 0], d[:, a0, a1, 1]
+                fe[s, 0, a0, d1] = True
+                dk[s, 0, a0, d1] = d0
+                fe[s, 1, a1, d0] = True
+                dk[s, 1, a1, d0] = d1
+        return fe, dk
+
     def marginal_mask(self, conf):
         """(S, 2, NA) bool: row i = displacements of agent i's TEAMMATE that some joint
         action produces at s (walls and the prey's cell excluded). What a per-agent
@@ -228,6 +267,11 @@ DEFAULTS = dict(
     q_init=0.0,  # initial Q of every entry
     mask="none",  # "marginal": joint learners only max over teammate displacements possible at s
     xsrc="disp",  # what x is for joint learners: "disp" (effect) or "act" (true action)
+    step="const",  # "initfree": alpha_N = max(1/N, alpha), the first sample overwrites the initial value
+    kappa=None,  # KL budget (nats) of optimism about the teammate around its observed behaviour; None = max
+    lam_b=0.05,  # forgetting rate of the recency-weighted belief over the teammate's effect
+    kappa_backup=True,  # False: bootstrap with the plain max (stationary target), kappa only when acting
+    feas="count",  # feasible (a, x') pairs: "count" = seen at least n_min times at s; "known" = kinematics
 )
 
 FAMILIES = {
@@ -249,6 +293,28 @@ FAMILIES = {
     "friendq_inf_wm": {"friendq_inf_wm": ("joint", dict(xsrc="disp", n_min=0, mask="marginal"))},
     # Friend-Q on inferred actions with pessimistic initial values (tabular fix for unvisited pairs)
     "friendq_inf_pess": {"friendq_inf_pess": ("joint", dict(xsrc="disp", n_min=0, q_init=-300.0))},
+    # TFQ with init-free step sizes (ablation of the step rule alone)
+    "tfq_if": {"tfq_if": ("joint", dict(xsrc="disp", n_min=1, step="initfree"))},
+    # credible optimism: max over teammate-effect distributions within kappa nats of the belief
+    "cred": {
+        "cred_k0.69": ("joint", dict(xsrc="disp", n_min=1, step="initfree", kappa=0.693)),
+        "cred_k1.6": ("joint", dict(xsrc="disp", n_min=1, step="initfree", kappa=1.609)),
+        "cred_k0.2": ("joint", dict(xsrc="disp", n_min=1, step="initfree", kappa=0.2)),
+        "cred_k0.69_const": ("joint", dict(xsrc="disp", n_min=1, kappa=0.693)),
+        # stationary TFQ target (max backup); credibility only in the action rule
+        "credact_k0.69": ("joint", dict(xsrc="disp", n_min=1, step="initfree", kappa=0.693, kappa_backup=False)),
+        "credact_k0.2": ("joint", dict(xsrc="disp", n_min=1, step="initfree", kappa=0.2, kappa_backup=False)),
+        "credact_k1.6": ("joint", dict(xsrc="disp", n_min=1, step="initfree", kappa=1.609, kappa_backup=False)),
+    },
+    # afterstate TFQ: one value per next configuration W(z), shared by every (s, a, x') leading to it
+    "atfq": {
+        "atfq": ("after", dict(xsrc="disp", n_min=1, step="initfree")),
+        "atfq_const": ("after", dict(xsrc="disp", n_min=1)),
+        "atfq_F": ("after", dict(xsrc="disp", step="initfree", feas="known")),  # known kinematics
+    },
+    "tfq_F": {
+        "tfq_F": ("joint", dict(xsrc="disp", step="initfree", feas="known")),
+    },
     "tfq": {
         "tfq": ("joint", dict(xsrc="disp", n_min=1)),
         "tfq_lex": ("joint", dict(xsrc="disp", n_min=1, lex=True, eta=0.05)),
@@ -260,14 +326,24 @@ ALGOS = {v: spec for vs in FAMILIES.values() for v, spec in vs.items()}
 
 
 class Algo:
-    def __init__(self, kind, S, hp):
-        self.kind, self.S, self.hp = kind, S, hp
+    def __init__(self, kind, S, hp, zt=None, fe=None, dk=None):
+        self.kind, self.S, self.hp, self.zt, self.fe, self.dk = kind, S, hp, zt, fe, dk
 
     def init(self):
         S = self.S
         q0 = self.hp["q_init"]
+        if self.kind == "after":
+            return dict(
+                W=jnp.full((S,), q0),  # afterstate values
+                Nw=jnp.zeros((S,), jnp.int32),
+                N=jnp.zeros((S, NA, NA), jnp.int32),  # which (a, x') pairs were seen at s (gate)
+                D=jnp.zeros((S, NA, NA), jnp.int32),  # own displacement seen for (s, a, x')
+            )
         if self.kind in ("joint", "jal"):
-            return dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
+            st = dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
+            if self.hp["kappa"] is not None:
+                st["B"] = jnp.ones((S, NA))  # recency-weighted counts of the teammate's effect at s
+            return st
         st = dict(Q=jnp.full((S, NA), q0))
         if self.kind == "lenient":
             st["T"] = jnp.full((S, NA), self.hp["temp_init"])
@@ -275,17 +351,37 @@ class Algo:
             st["Qe"] = jnp.zeros((S, NA))
         return st
 
-    def _ok(self, N, mm):
+    def _ok(self, N, mm, s=None, i=0):
+        if self.hp["feas"] == "known":
+            return self.fe[s, i]
         ok = N >= self.hp["n_min"]
         if self.hp["mask"] == "marginal":
             ok = ok & mm[None, :]
         return jnp.where(ok.any(), ok, True)
 
-    def value(self, st, s, mm):
+    def action_values(self, st, s, mm, backup=False, i=0):
+        """(NA,) value of each own action for a joint learner: max over the teammate's
+        effect (Friend-Q / TFQ), or the best expectation within kappa nats of the belief."""
+        ok = self._ok(st["N"][s], mm, s, i)
+        Q = st["Q"][s]
+        if self.hp["kappa"] is None or (backup and not self.hp["kappa_backup"]):
+            return jnp.where(ok, Q, -jnp.inf).max(-1)
+        logw = jnp.log(st["B"][s])[None, :] + jnp.where(ok, 0.0, -jnp.inf)  # (own, x)
+        return jax.vmap(_kl_optimistic, (0, 0, None))(logw, Q, self.hp["kappa"])
+
+    def after_values(self, st, s, i, mm):
+        """(NA,) max over the teammate's effect of the value of the resulting afterstate."""
+        ok = self._ok(st["N"][s], mm, s, i)
+        D = self.dk[s, i] if self.hp["feas"] == "known" else st["D"][s]
+        z = self.zt[s, i, D, jnp.arange(NA)[None, :]]  # (own action, x) -> afterstate
+        return jnp.where(ok, st["W"][z], -jnp.inf).max(-1)
+
+    def value(self, st, s, mm, i=0):
         """max_a' bootstrap value at s (mm: (NA,) marginal mask of the teammate's displacements)."""
+        if self.kind == "after":
+            return self.after_values(st, s, i, mm).max()
         if self.kind == "joint":
-            Q = st["Q"][s]
-            return jnp.where(self._ok(st["N"][s], mm), Q, -jnp.inf).max()
+            return self.action_values(st, s, mm, backup=True, i=i).max()
         if self.kind == "jal":
             return _jal(st["Q"][s], st["N"][s]).max()
         return st["Q"][s].max()
@@ -295,25 +391,45 @@ class Algo:
         hp = self.hp
         if self.kind == "jal":
             return jnp.argmax(_jal(st["Q"][s], st["N"][s]))
+        if self.kind == "after":
+            return jnp.argmax(self.after_values(st, s, i, mm))
         if self.kind != "joint":
             return jnp.argmax(st["Q"][s])
-        Qm = jnp.where(self._ok(st["N"][s], mm), st["Q"][s], -jnp.inf)  # (own, x)
         if not hp["lex"]:
-            return jnp.argmax(Qm.reshape(-1)) // NA
+            return jnp.argmax(self.action_values(st, s, mm, i=i))
+        Qm = jnp.where(self._ok(st["N"][s], mm), st["Q"][s], -jnp.inf)  # (own, x)
         k = jnp.where(i == 0, keys, keys.T)  # (own, x)
         cand = Qm >= Qm.max() - hp["eta"]
         return jnp.argmin(jnp.where(cand, k, BIG).reshape(-1)) // NA
 
-    def update(self, st, key, s, a, x, r, s2, mm2):
+    def update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0):
         hp, g = self.hp, self.hp["gamma"]
+        if self.kind == "after":
+            # writes before reads on N, D, Nw (see the note on table copies below)
+            N = st["N"].at[s, a, x].add(1)
+            D = st["D"].at[s, a, x].set(dself)
+            z = self.zt[s, i, dself, x]
+            Nw = st["Nw"].at[z].add(1)
+            st = dict(st, N=N, D=D, Nw=Nw)
+            y = r + g * self.value(st, s2, mm2, i)
+            lr = hp["alpha"]
+            if hp["step"] == "initfree":
+                lr = jnp.maximum(1.0 / Nw[z], lr)
+            W = st["W"]
+            return dict(st, W=W.at[z].add(lr * (y - W[z])))
         if self.kind in ("joint", "jal"):
             # count first, then read the counts: reading N before writing it
             # makes XLA copy the whole table every step (15x slower)
             N = st["N"].at[s, a, x].add(1)
-            st = dict(Q=st["Q"], N=N)
-            y = r + g * self.value(st, s2, mm2)
+            st = dict(st, N=N)
+            if self.kind == "joint" and hp["kappa"] is not None:
+                st["B"] = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
+            y = r + g * self.value(st, s2, mm2, i)
             Q = st["Q"]
-            return dict(Q=Q.at[s, a, x].add(hp["alpha"] * (y - Q[s, a, x])), N=N)
+            lr = hp["alpha"]
+            if hp["step"] == "initfree":
+                lr = jnp.maximum(1.0 / N[s, a, x], lr)
+            return dict(st, Q=Q.at[s, a, x].add(lr * (y - Q[s, a, x])))
         y = r + g * self.value(st, s2, mm2)
         Q = st["Q"]
         d = y - Q[s, a]
@@ -332,6 +448,43 @@ class Algo:
             gap = Qe[s, a] - Q[s, a]
             return dict(Q=Q.at[s, a].add(hp["bql_alpha"] * jnp.where(gap > 0, 1.0, hp["lam"]) * gap), Qe=Qe)
         raise ValueError(self.kind)
+
+
+def _kl_optimistic(logw, q, kappa, iters=24):
+    """max_p E_p[q]  s.t.  KL(p || w) <= kappa, over the support of w (logw = -inf outside).
+
+    The maximiser is the exponential tilt p ~ w exp(q / tau); tau is found by
+    bisection. If moving all mass onto the best supported value costs at most
+    kappa nats, the result is that value (Friend-Q on the support); kappa = 0
+    gives the expectation under w (a joint-action learner).
+    """
+    supp = logw > -jnp.inf
+    lw = jnp.where(supp, logw, 0.0)
+    lw = lw - jax.nn.logsumexp(jnp.where(supp, lw, -jnp.inf))
+    qs = jnp.where(supp, q, 0.0)
+    m = jnp.where(supp, q, -jnp.inf).max()
+    lo_q = jnp.where(supp, q, jnp.inf).min()
+    top = supp & (q >= m - 1e-9)
+    cost_top = -jax.nn.logsumexp(jnp.where(top, lw, -jnp.inf))
+    scale = m - lo_q + 1e-6
+
+    def tilt(logt):
+        z = jnp.where(supp, lw + (qs - m) / (scale * jnp.exp(logt)), -jnp.inf)
+        logp = z - jax.nn.logsumexp(z)
+        p = jnp.where(supp, jnp.exp(logp), 0.0)
+        kl = jnp.sum(p * jnp.where(supp, logp - lw, 0.0))
+        return kl, jnp.sum(p * qs)
+
+    def body(c, _):
+        lo, hi = c
+        mid = 0.5 * (lo + hi)
+        kl, _ = tilt(mid)
+        return (jnp.where(kl > kappa, mid, lo), jnp.where(kl > kappa, hi, mid)), None
+
+    (lo, hi), _ = jax.lax.scan(body, (jnp.array(-7.0), jnp.array(7.0)), None, length=iters)
+    v = tilt(hi)[1]
+    v = jnp.where(cost_top <= kappa, m, v)
+    return jnp.where(supp.any(), v, -jnp.inf)
 
 
 def _jal(Qs, Ns):
@@ -354,18 +507,25 @@ def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start,
         rnd = jax.random.randint(k1, (2,), 0, NA)
         return jnp.where(jax.random.uniform(k2, (2,)) < eps, rnd, g)
 
-    def rollout(st, key, eps, learn):
+    def central(st, s):
+        """Diagnostic: both predators execute agent 0's best joint pair (its own action and
+        the teammate effect it hopes for). Measures agent 0's plan without miscoordination."""
+        ok = algo._ok(st["N"][0][s], mmtab[s][0], s, 0)
+        flat = jnp.argmax(jnp.where(ok, st["Q"][0][s], -jnp.inf).reshape(-1))
+        return jnp.stack([flat // NA, flat % NA])
+
+    def rollout(st, key, eps, learn, cen=False):
         def step(c, _):
             st, pos, key, ret, caps, soles = c
             key, ka, ke, ku = jax.random.split(key, 4)
             s = world.index(pos)
-            acts = choose(st, s, ka, eps)
+            acts = central(st, s) if cen else choose(st, s, ka, eps)
             pos2, r, disp, cap, sole = world.step(ke, pos, acts)
             s2 = world.index(pos2)
             if learn:
                 x = (acts if xsrc == "act" else disp)[::-1]  # teammate's action / effect
-                st = jax.vmap(algo.update, (0, 0, None, 0, 0, None, None, 0))(
-                    st, jax.random.split(ku, 2), s, acts, x, r, s2, mmtab[s2]
+                st = jax.vmap(algo.update, (0, 0, None, 0, 0, None, None, 0, 0, 0))(
+                    st, jax.random.split(ku, 2), s, acts, x, r, s2, mmtab[s2], agents, disp
                 )
             return (st, pos2, key, ret + r - world.shift, caps + cap, soles + sole), None
 
@@ -374,15 +534,19 @@ def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start,
         return st, ret, caps, soles
 
     def evaluate(st, key):
-        _, ret, caps, soles = jax.vmap(lambda k: rollout(st, k, 0.0, False))(jax.random.split(key, n_test))
-        return jnp.stack([ret.mean(), caps.mean(), soles.mean()])
+        keys = jax.random.split(key, n_test)
+        _, ret, caps, soles = jax.vmap(lambda k: rollout(st, k, 0.0, False))(keys)
+        cen = jnp.nan
+        if algo.kind == "joint":
+            cen = jax.vmap(lambda k: rollout(st, k, 0.0, False, True))(keys)[1].mean()
+        return jnp.stack([ret.mean(), caps.mean(), soles.mean(), cen])
 
     def episode(carry, ep):
         st, key = carry
         key, k1, k2 = jax.random.split(key, 3)
         eps = eps_start + jnp.minimum(ep / decay, 1.0) * (eps_finish - eps_start)
         st, ret, _, _ = rollout(st, k1, eps, True)
-        ev = jax.lax.cond((ep + 1) % every == 0, lambda: evaluate(st, k2), lambda: jnp.full((3,), jnp.nan))
+        ev = jax.lax.cond((ep + 1) % every == 0, lambda: evaluate(st, k2), lambda: jnp.full((4,), jnp.nan))
         return (st, key), (ret, ev)
 
     def run(key):
@@ -422,6 +586,8 @@ def main():
     conf = world.config_table()  # (S, A, A, 2)
     keytab = jnp.asarray(conf[..., 0] * world.C + conf[..., 1], jnp.int32)
     mmtab = jnp.asarray(world.marginal_mask(conf))
+    zt = jnp.asarray(world.afterstate_table())
+    fe, dk = (jnp.asarray(t) for t in world.kinematics_tables(conf))
     # returns are reported WITHOUT the shift (it adds H * shift to every return and
     # does not change the optimal policy), so numbers are comparable across shifts
     opt = world.optimum(conf) if args.dynamics == "D" else float("nan")
@@ -437,7 +603,7 @@ def main():
             continue
         kind, over = ALGOS[name]
         hp = {**DEFAULTS, **over}
-        algo = Algo(kind, world.S, hp)
+        algo = Algo(kind, world.S, hp, zt, fe, dk)
         runner = build_runner(
             world, algo, keytab, mmtab, args.episodes, args.eps_start, args.eps_finish, args.eps_frac, args.evals, args.test
         )
@@ -451,6 +617,7 @@ def main():
             final_return_se=float(fin[:, 0].std(ddof=1) / np.sqrt(len(fin))),
             final_captures=float(fin[:, 1].mean()),
             final_sole_hunts=float(fin[:, 2].mean()),
+            final_central=float(fin[:, 3].mean()),  # agent 0's joint plan executed by both (joint learners)
             frac_of_opt=float(fin[:, 0].mean() / opt) if opt == opt else None,
             auc_return=float(ev[:, :, 0].mean()),
             curve=ev[:, :, 0].mean(0).tolist(),
@@ -460,7 +627,8 @@ def main():
         r = results["algos"][name]
         print(
             f"{name:15s} final {r['final_return']:7.2f} ± {r['final_return_se']:.2f}  AUC {r['auc_return']:7.2f}"
-            f"  caps {r['final_captures']:5.1f}  sole {r['final_sole_hunts']:5.1f}  ({r['seconds']:.0f}s)",
+            f"  caps {r['final_captures']:5.1f}  sole {r['final_sole_hunts']:5.1f}"
+            f"  central {r['final_central']:6.2f}  ({r['seconds']:.0f}s)",
             flush=True,
         )
         (out / "results.json").write_text(json.dumps(results, indent=1))
