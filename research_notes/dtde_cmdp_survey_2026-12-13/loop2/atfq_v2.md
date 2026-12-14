@@ -4,7 +4,7 @@
 
 **Ràng buộc của người dùng (không đổi):** DTDE, mỗi agent chỉ dùng thông tin cục bộ; ε-greedy chuẩn như IQL; không sửa RAC.
 
-**Quy ước:** mọi số là "đã đo" trừ khi ghi "dự đoán". Bảng đầy đủ in bằng `experiments/tabular_mpp_loop2/diagnostics/collect.py`. Mặc định: MPP-D 4×4, P = 1, H = 100, 16 seed, 20k episode, ε giảm tuyến tính 1 → 0.05 trong nửa đầu, tối ưu của đội 34.22. "Cấu hình chung" là centering η = 1, α = 0.02, bước max(1/N, α). Code của mọi bảng: commit ghi ở cuối file. Trích dẫn tài liệu từ trí nhớ.
+**Quy ước:** mọi số là "đã đo" trừ khi ghi "dự đoán". Bảng đầy đủ in bằng `experiments/tabular_mpp_loop2/diagnostics/collect.py`. Mặc định: MPP-D 4×4, P = 1, H = 100, 16 seed, 20k episode, ε giảm tuyến tính 1 → 0.05 trong nửa đầu, tối ưu của đội 34.22. "Cấu hình chung" là centering η = 1, α = 0.02, bước max(1/N, α). Code của mọi bảng: commit `4c76485` trở về sau. Trích dẫn tài liệu từ trí nhớ.
 
 ---
 
@@ -12,13 +12,13 @@
 
 | điểm | xử lý | kết quả |
 |---|---|---|
-| **F1** lý thuyết không nói về chính sách; hoà làm greedy trên W* chỉ đạt 26.10 | Thêm cơ chế **đáp theo thứ tự** (§3.3) và Mệnh đề B1–B3 về chính sách (§4) | ⟦F1⟧ |
+| **F1** lý thuyết không nói về chính sách; hoà làm greedy trên W* chỉ đạt 26.10 | Thêm cơ chế **đáp theo thứ tự** (§3.3) và Mệnh đề B1–B3 về chính sách (§4) | Bảng lệch: 26.85 → **30.43** (ép lệch), TFQ 28.63 → **32.61** (lệch tự nhiên; kế hoạch chung 32.70). Bảng giống nhau: **hơi kém đi** (33.99 → 33.29). Xem §5.2 |
 | **F2** fallback bất đối xứng ở bản không mô hình | Đã sửa: khi chưa cặp nào ở s' qua cổng, bootstrap từ chính W(z); không còn "mở cả 25 cặp" | hai bảng bằng nhau từng bit; 33.35 → **33.99 ± 0.21** |
 | **M1** thực chất là Q-learning tập trung trên post-decision state; thiếu `mate=mean` | Nhận. Định vị lại ở §1. Chạy hai ablation toán tử | kỳ vọng thay max: **10.06**; lạc quan cả trên kết quả: **3.34** (so với 33.70) |
 | **M2** trộn bốn yếu tố | Bảng thêm từng yếu tố (§5.1). Chưa chạy đủ lưới 2×3×2×2; nêu rõ phần thiếu | xem §5.1 |
 | **M3** chẩn đoán O3 bị phản bác cho TFQ | Rút O3 như một cơ chế chung. Giữ lại phần đã đo | §5.5 |
 | **M4** P2 bị bác, P1 sai đối thủ | Nhận cả hai. Ghi rõ ở §5.6 | – |
-| **M5** (A) chỉ đúng trên MPP-D | Chạy slip 0.1, 0.2 và MPP chuẩn. Bản v1 không mô hình **sập** khi có slip (−24.5). Sửa: kỳ vọng trên dịch chuyển của chính mình (§3.2) | ⟦M5⟧ |
+| **M5** (A) chỉ đúng trên MPP-D | Chạy slip 0.1, 0.2 và MPP chuẩn. Bản v1 không mô hình **sập** khi có slip (−24.5). Sửa: kỳ vọng trên dịch chuyển của chính mình (§3.2) | slip 0.1: −24.49 → **17.07** (đáp theo thứ tự: 18.54; Friend-Q 17.26). MPP chuẩn: 28.59, có đáp theo thứ tự **31.35** (Friend-Q 32.00). Xem §5.3 |
 | **M6** một lưới 4×4 | Thêm 5×5 (8 seed). Quan sát cục bộ, n > 2, xấp xỉ hàm: vẫn chưa có | §5.4 |
 | nhỏ 3: "đích dừng" sai chữ | Sửa: kernel K không phụ thuộc chính sách; target vẫn bootstrap | §3.1 |
 | nhỏ 4: centering không giữ greedy trong lúc học | Nhận; chỉ khẳng định ở giới hạn | §3.4 |
@@ -123,12 +123,14 @@ r̄_i ← r̄_i + η α δ (Naik et al. 2024). Bật cho mọi phương pháp tr
 | kỳ vọng trên tác động đồng đội (`mate=mean`, kiểu JAL) | 10.06 ± 0.41 | 16.92 |
 | max trên đồng đội **và** lạc quan trên kết quả (bước ×0.01 khi TD âm) | 3.34 ± 0.38 | 3.34 |
 | hai bảng bị làm lệch (mỗi agent bỏ 50% cập nhật W) | 26.85 ± 0.53 | 33.73 |
-| hai bảng lệch + lạc quan theo thứ tự (κ = 1.6) | ⟦drop_follow⟧ | ⟦drop_follow_c⟧ |
-| hai bảng giống nhau + lạc quan theo thứ tự (κ = 1.6) | ⟦follow⟧ | ⟦follow_c⟧ |
+| hai bảng lệch + lạc quan theo thứ tự (κ = 1.6) | 30.43 ± 0.26 | 33.68 |
+| hai bảng giống nhau + lạc quan theo thứ tự (κ = 1.6) | 33.22 ± 0.22 | 33.55 |
 | TFQ, cấu hình chung (bảng lệch tự nhiên) | 28.63 ± 0.55 | 32.13 |
-| TFQ + lạc quan theo thứ tự (κ = 1.6) | ⟦tfq_follow⟧ | ⟦tfq_follow_c⟧ |
-| ATFQ không mô hình + lạc quan theo thứ tự | ⟦atfq_follow⟧ | ⟦atfq_follow_c⟧ |
+| TFQ + lạc quan theo thứ tự (κ = 1.6) | **32.61 ± 0.23** | 32.70 |
+| ATFQ không mô hình + lạc quan theo thứ tự | 33.29 ± 0.28 | 33.71 |
 
+- **Đáp theo thứ tự giúp khi hai bảng lệch nhau, và chỉ khi đó.** Ép lệch: +3.6 (lấy lại 52% khoảng cách tới kế hoạch chung). TFQ: +4.0, gần như đóng hết khoảng cách (32.61 so với 32.70). Bảng giống nhau: −0.5 (ATFQ-F) và −0.7 ± 0.35 (ATFQ không mô hình).
+- **Hệ quả cho so sánh ATFQ – TFQ:** phần lớn khoảng cách 5.2 điểm ở §5.1 là do phối hợp, không phải do chất lượng giá trị. Khi cả hai dùng đáp theo thứ tự: 33.29 so với 32.61 ở mức cuối (0.68 ± 0.36). Lợi thế còn lại của afterstate là **tốc độ**: AUC 31.61 so với 24.22.
 - Cả hai nửa của toán tử đều cần: bỏ lạc quan về đồng đội mất 23.6 điểm; thêm lạc quan về môi trường mất 30.4 điểm.
 - Khi bảng lệch, luật Friend mất 6.9 điểm so với kế hoạch chung của chính nó. `drop` chỉ bỏ cập nhật W; N, C và r̄ vẫn cập nhật.
 - Thử nhanh quy ước từ điển đối xứng (η = 0.05; 4 seed, 3000 episode): 23.0 so với 23.7 khi không có gì. Không cứu được.
@@ -140,12 +142,19 @@ r̄_i ← r̄_i + η α δ (Naik et al. 2024). Bật cho mọi phương pháp tr
 | Friend-Q hành động thật | 17.26 ± 0.24 | 5.98 ± 0.35 | **32.00 ± 0.26** |
 | TFQ | 5.74 ± 0.42 | −7.30 ± 0.39 | 21.85 ± 0.49 |
 | ATFQ v1 (nhớ dịch chuyển gần nhất) | −24.49 ± 0.83 | −22.78 ± 0.72 | 28.30 ± 0.38 |
-| ATFQ v2 (kỳ vọng trên dịch chuyển của mình) | ⟦s1⟧ | ⟦s2⟧ | ⟦std⟧ |
-| ATFQ v2 + lạc quan theo thứ tự | ⟦s1f⟧ | ⟦s2f⟧ | ⟦stdf⟧ |
+| ATFQ v2 (kỳ vọng trên dịch chuyển của mình) | 17.07 ± 0.29 | 5.16 ± 0.38 | 28.59 ± 0.42 |
+| ATFQ v2 + lạc quan theo thứ tự | 18.54 ± 0.25 | 8.20 ± 0.29 | 31.35 ± 0.34 |
 | ATFQ-F (oracle, không slip trong mô hình) | 20.39 ± 0.23 | 9.64 ± 0.32 | – |
-| ATFQ-F + lạc quan theo thứ tự | ⟦s1Ff⟧ | ⟦s2Ff⟧ | – |
+| ATFQ-F + lạc quan theo thứ tự | 20.54 ± 0.20 | 9.77 ± 0.26 | – |
 
-⟦slip_text⟧
+Kế hoạch chung của các run trên: ATFQ v2 19.67 / 9.30 / 30.31; ATFQ v2 + đáp theo thứ tự 19.56 / 9.40 / 30.69; Friend-Q 17.26 / 5.99 / 32.00.
+
+Đọc bảng:
+- Sửa mô hình dịch chuyển là bắt buộc: −24.49 → 17.07 ở slip 0.1.
+- Với slip, ATFQ v2 + đáp theo thứ tự hơn Friend-Q hành động thật (18.54 so với 17.26; 8.20 so với 5.98) dù không thấy hành động. Không có đáp theo thứ tự thì ngang (17.07 so với 17.26; 5.16 so với 5.98).
+- Trên **MPP chuẩn, Friend-Q vẫn dẫn** (32.00 so với 31.35 ± 0.34; không đáp theo thứ tự: 28.59). Ở đó hai predator vào cùng một ô được, và (K) vẫn đúng, nên khoảng cách còn lại tôi chưa giải thích được.
+- Khi có slip, giá trị của ATFQ v2 không mô hình đạt gần oracle về kế hoạch chung (19.67 so với 20.39) nhưng thực thi phi tập trung mất 2.6 điểm; đáp theo thứ tự lấy lại 1.5.
+- Các run này dài 10k episode và không có tối ưu chính xác để so (bộ giải VI của tôi chưa hỗ trợ slip).
 
 ### 5.4 Lưới 5×5 (8 seed, 20k episode, tối ưu 25.73)
 
@@ -183,7 +192,7 @@ Khoảng cách với Friend-Q rộng ra khi không gian trạng thái lớn hơn
 - Quy ước theo thứ tự agent (Boutilier 1996); học kiểu leader–follower / Stackelberg trong MARL (ví dụ bi-level actor-critic, Zhang et al. 2020): cùng ý phá đối xứng bằng thứ tự, nhưng huấn luyện tập trung.
 - QSS (Edwards et al. 2020), I2Q (Jiang & Lu 2022): max trên toàn bộ s'.
 - KL-UCB (Garivier & Cappé 2011) và tối ưu bền vững theo phân phối: dạng toán của quả cầu KL.
-- **Phần tôi cho là mới:** (1) luật hành động bất đối xứng "trước lạc quan, sau đáp trong quả cầu KL" với cập nhật giá trị vẫn là max, cùng B0–B2; (2) kết quả đo rằng với cùng thông tin, giá trị trên afterstate hơn nhãn tác động, và với thông tin ít hơn thì nhanh hơn Friend-Q hành động thật 2.8 lần tới 95%.
+- **Phần tôi cho là mới:** (1) luật hành động bất đối xứng "trước lạc quan, sau đáp trong quả cầu KL" với cập nhật giá trị vẫn là max, cùng B0–B2; (2) kết quả đo rằng luật này gần như đóng hết khoảng cách phối hợp của TFQ (28.63 → 32.61) và lấy lại một nửa khi bảng bị ép lệch; (3) với cùng thông tin, giá trị trên afterstate học nhanh hơn nhãn tác động (AUC 31.61 so với 24.22), và với thông tin ít hơn thì tới 95% nhanh hơn Friend-Q hành động thật 2.8 lần. Mức cuối trên MPP-D 4×4 thì ba phương pháp gần nhau (33.3–34.0 so với 32.6 và 33.3).
 
 ## 8. Câu hỏi cho người phản biện
 1. B1 có đủ để đóng F1 không, với ba chỗ hở đã nêu?
