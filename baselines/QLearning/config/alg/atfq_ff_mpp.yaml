@@ -30,6 +30,7 @@
 "KINEMATICS": "model" # "model": candidates from the agent's own learned model; "oracle": the env's movement rule (control)
 "GATE_PROB": 0.005 # a teammate effect is a candidate when the model gives it at least this probability
 "MODEL_LOSS_WEIGHT": 1.0
+"ENCODING": "abs+rel" # network input: one-hot cells ("abs") plus each predator's one-hot offset from the prey
 "CENTER_LR": 0.01 # reward centering: step of each agent's reward-rate estimate per gradient step (0 = off)
 "ACT_RULE": "ordered" # "friend" (plain optimistic argmax) or "ordered" (agent 1 answers agent 0)
 "TRUST_LR": 0.001 # step of the running hit rate of the follower's prediction

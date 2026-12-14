@@ -154,7 +154,8 @@ def make_train(config, env):
 
     w_net = MLP(out_dim=1, hidden_dim=config["HIDDEN_SIZE"], n_layers=int(config.get("N_LAYERS", 2)))
     m_net = MLP(out_dim=A * A * A, hidden_dim=config["HIDDEN_SIZE"], n_layers=int(config.get("N_LAYERS", 2)))
-    enc_dim = E * 2 * m
+    rel = str(config.get("ENCODING", "abs+rel")) == "abs+rel"
+    enc_dim = E * 2 * m + (N * 2 * (2 * m - 1) if rel else 0)
 
     def decode(obs):
         """Cells of every entity from one agent's own observation: (..., obs) -> (..., E, 2)."""
@@ -162,9 +163,15 @@ def make_train(config, env):
         return p.reshape(obs.shape[:-1] + (E, 2))
 
     def enc(pos):
-        """(..., E, 2) cells -> one-hot rows and columns, (..., E * 2 * m)."""
-        oh = jax.nn.one_hot(jnp.clip(pos, 0, m - 1), m)
-        return oh.reshape(pos.shape[:-2] + (enc_dim,))
+        """(..., E, 2) cells -> one-hot rows and columns of every entity, plus (ENCODING
+        "abs+rel") the one-hot row and column offsets of each predator from the prey."""
+        pos = jnp.clip(pos, 0, m - 1)
+        out = jax.nn.one_hot(pos, m).reshape(pos.shape[:-2] + (E * 2 * m,))
+        if rel:
+            off = pos[..., :N, :] - pos[..., PREY : PREY + 1, :] + (m - 1)
+            off = jax.nn.one_hot(off, 2 * m - 1).reshape(pos.shape[:-2] + (N * 2 * (2 * m - 1),))
+            out = jnp.concatenate([out, off], axis=-1)
+        return out
 
     def displacement(delta):
         """(..., 2) cell difference -> index of the move (0 if it is none of the five)."""
