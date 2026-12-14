@@ -4,12 +4,16 @@
 #   python baselines/QLearning/atfq_ff.py +alg=atfq_ff_mpp PARAM_SHARING=False alg.MPP_D=True alg.ENV_KWARGS.penalty=1.0
 # Budget, epsilon schedule and buffer as ql_rnn_mpp (DAC's Tab. 4), so runs are comparable with
 #   python baselines/QLearning/iql_rnn.py +alg=ql_rnn_mpp PARAM_SHARING=False alg.ENV_KWARGS.obs_type=state
+# Gradient budget: ql_rnn_mpp's 8 steps of 32 episodes per update left ATFQ stuck near -1 on
+# MPP-D, P = 1 (400k env steps); 32 steps of 8 episodes at LR 0.001 reached about 20 in the same
+# 400k steps (optimum 25.7). Short check used there:
+#   alg.TOTAL_TIMESTEPS=400000 alg.EPS_DECAY_STEPS=200000
 "ALG_NAME": "atfq_ff"
 "TOTAL_TIMESTEPS": 3.05e6
 "NUM_ENVS": 8
 "NUM_STEPS": 100 # one 100-step episode per env per update
 "BUFFER_SIZE": 5000 # episodes
-"BUFFER_BATCH_SIZE": 32 # episodes per batch (x 100 transitions)
+"BUFFER_BATCH_SIZE": 8 # episodes per batch (x 100 transitions)
 "HIDDEN_SIZE": 128
 "N_LAYERS": 2
 "EPS_START": 1.0
@@ -19,10 +23,10 @@
 "MAX_GRAD_NORM": 10
 "TARGET_UPDATE_INTERVAL": 25 # updates (x 8 episodes = 200 episodes)
 "TAU": 1.
-"NUM_EPOCHS": 8
-"LR": 0.0005
+"NUM_EPOCHS": 32 # gradient steps per update; with 8 the networks were clearly under-trained (see header)
+"LR": 0.001
 "LEARNING_STARTS": 10000 # timesteps
-"LR_LINEAR_DECAY": True
+"LR_LINEAR_DECAY": False
 "GAMMA": 0.99
 "OPTIMIZER": "radam"
 
