@@ -1,0 +1,10 @@
+# @center=1.0,alpha=0.02
+
+Team optimum (finite-horizon value iteration, uniform start): nan
+Args: {'map_size': 4, 'penalty': 1.0, 'episode_limit': 100, 'dynamics': 'D', 'reward_shift': 0.0, 'slip': 0.1, 'hp': 'center=1.0,alpha=0.02', 'seeds': 16, 'seed': 0, 'episodes': 30000, 'eps_start': 1.0, 'eps_finish': 0.05, 'eps_frac': 0.5, 'evals': 40, 'test': 32, 'algos': 'atfq,atfq_F', 'out': 'research_notes/dtde_cmdp_survey_2026-12-13/experiments/tabular_mpp_loop3', 'resume': True}
+
+| algo | final return (greedy) | % of optimum | AUC (mean over evals) | captures | sole hunts |
+|---|---|---|---|---|---|
+| friendq@center=1.0,alpha=0.02,step=initfree | 19.82 ± 0.25 | - | 15.52 | 29.6 | 9.8 |
+| atfq@center=1.0,alpha=0.02 | 17.88 ± 0.28 | - | 15.69 | 31.7 | 13.8 |
+| atfq_F@center=1.0,alpha=0.02 | 20.07 ± 0.26 | - | 20.10 | 34.2 | 14.1 |

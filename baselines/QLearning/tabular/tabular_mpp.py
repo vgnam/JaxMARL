@@ -259,6 +259,8 @@ DEFAULTS = dict(
     drop=0.0,  # each agent skips a value update with this probability (makes the two tables differ)
     mate="max",  # afterstate learners: "max" over the teammate's effect (Friend) or "mean" under its observed frequencies (JAL)
     center=0.0,  # reward centering rate (0 = off): rbar += center * alpha * TD error
+    own="freq",  # afterstate learners, own displacement: "freq" expectation over the counts; "mode" usual
+    # displacement only; "sym" expectation, and the same execution noise assumed for the teammate
     kauto=False,  # ordered response: KL radius from the prediction's hit rate at s instead of a fixed kappa
     prior=0.0,  # ordered response: pseudo-count on the follower's own prediction of the leader (0 = history only)
     gamma=0.99,
@@ -355,6 +357,8 @@ class Algo:
                 # action is the expectation over its own displacement.
                 D=jnp.zeros((S, NA, NA, NA), jnp.float32),
                 **({"H": jnp.zeros((S, 2))} if self.hp["follow"] == "hit" else {}),
+                # own execution noise, pooled over states: G[modal displacement, actual displacement]
+                **({"G": jnp.zeros((NA, NA))} if self.hp["own"] == "sym" else {}),
             )
         if self.kind in ("joint", "jal"):
             st = dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
@@ -410,7 +414,19 @@ class Algo:
         tot = cnt.sum(-1, keepdims=True)
         p = jnp.where(cnt == tot, 1.0, cnt / jnp.maximum(tot, 1.0))  # exact one-hot rows when deterministic
         Wd = st["W"][self.zt[s, i]]  # (own displacement, x)
+        if self.hp["own"] == "mode":  # control: ignore own execution noise, use the usual displacement
+            p = jax.nn.one_hot(jnp.argmax(cnt, -1), NA)
         vals = jnp.einsum("axd,dx->ax", p, Wd)
+        if self.hp["own"] == "sym":
+            # Be as realistic about the teammate's execution as about one's own: the teammate
+            # is assumed to miss its intended effect x' the way this agent misses its own usual
+            # displacement (homogeneous agents). U(a, x') = sum_x nu(x | x') vals(a, x) over the
+            # effects x seen with a. Both agents then value a joint intent the same way.
+            G = st["G"]
+            nu = jnp.where(G.sum(-1, keepdims=True) > 0, G / jnp.maximum(G.sum(-1, keepdims=True), 1.0), jnp.eye(NA))
+            w = nu[None, :, :] * ok[:, None, :]  # (a, intended x', actual x)
+            mix = (w * jnp.where(ok, vals, 0.0)[:, None, :]).sum(-1) / jnp.maximum(w.sum(-1), 1e-9)
+            vals = jnp.where(w.sum(-1) > 0, mix, vals)
         z = self.zt[s, i, jnp.argmax(cnt, -1), jnp.arange(NA)[None, :]]  # most frequent afterstate
         return jnp.where(ok, vals, -jnp.inf), z, ok
 
@@ -482,7 +498,11 @@ class Algo:
                 rho = jnp.where(b.sum() > 0, rho, 1.0)
                 p = rho * (jnp.arange(NA) == xhat) + (1.0 - rho) * b / jnp.maximum(b.sum(), 1e-9)
                 logw = jnp.log(p + 1e-4)[None, :] + jnp.where(ok, 0.0, -jnp.inf)
-                v = jax.vmap(_kl_optimistic, (0, 0, None))(logw, jnp.where(ok, vals, 0.0), kappa or 0.0)
+                if kappa:
+                    v = jax.vmap(_kl_optimistic, (0, 0, None))(logw, jnp.where(ok, vals, 0.0), kappa)
+                else:  # plain expectation under p over the effects possible with each own action
+                    pw = jnp.where(ok, (p + 1e-4)[None, :], 0.0)
+                    v = (pw * jnp.where(ok, vals, 0.0)).sum(-1) / jnp.maximum(pw.sum(-1), 1e-9)
                 ans = jnp.argmax(jnp.where(ok.any(-1), v, -jnp.inf))
             elif hp["follow"] == "mode":
                 resp = vals[:, jnp.argmax(b)]
@@ -527,6 +547,9 @@ class Algo:
             Nw = st["Nw"].at[z].add(1)
             B = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
             st = dict(st, N=N, D=D, Nw=Nw, B=B)
+            if hp["own"] == "sym":  # cells seen at least 3 times: their usual displacement is reliable
+                c = D[s, a, x]
+                st["G"] = st["G"].at[jnp.argmax(c), dself].add((c.sum() >= 3) * 1.0)
             if hp["follow"] == "hit":  # counts of this step are already in (cheaper than copying the tables)
                 st["H"] = self._hit(st, s, x, self.after_table(st, s, i, mm)[0])
             W = st["W"]
