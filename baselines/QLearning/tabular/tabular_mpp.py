@@ -348,7 +348,10 @@ class Algo:
                 Nw=jnp.zeros((S,), jnp.int32),
                 B=jnp.zeros((S, NA)),  # recency-weighted counts of the teammate's effect at s
                 N=jnp.zeros((S, NA, NA), jnp.int32),  # which (a, x') pairs were seen at s (gate)
-                D=jnp.zeros((S, NA, NA), jnp.int32),  # own displacement seen for (s, a, x')
+                # how often each own displacement followed (s, a, x'): the agent's model of its own
+                # kinematics. Deterministic moves give one-hot rows; with slip the value of an own
+                # action is the expectation over its own displacement.
+                D=jnp.zeros((S, NA, NA, NA), jnp.float32),
             )
         if self.kind in ("joint", "jal"):
             st = dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
@@ -395,9 +398,16 @@ class Algo:
         """(NA, NA) afterstate value of each (own action, teammate effect), -inf where the pair
         is not in the feasible set; the afterstate indices; the feasibility mask."""
         ok = self._ok(st["N"][s], mm, s, i)
-        D = self.dk[s, i] if self.hp["feas"] == "known" else st["D"][s]
-        z = self.zt[s, i, D, jnp.arange(NA)[None, :]]  # (own action, x) -> afterstate
-        return jnp.where(ok, st["W"][z], -jnp.inf), z, ok
+        if self.hp["feas"] == "known":
+            z = self.zt[s, i, self.dk[s, i], jnp.arange(NA)[None, :]]  # (own action, x) -> afterstate
+            return jnp.where(ok, st["W"][z], -jnp.inf), z, ok
+        cnt = st["D"][s]  # (own action, x, own displacement)
+        tot = cnt.sum(-1, keepdims=True)
+        p = jnp.where(cnt == tot, 1.0, cnt / jnp.maximum(tot, 1.0))  # exact one-hot rows when deterministic
+        Wd = st["W"][self.zt[s, i]]  # (own displacement, x)
+        vals = jnp.einsum("axd,dx->ax", p, Wd)
+        z = self.zt[s, i, jnp.argmax(cnt, -1), jnp.arange(NA)[None, :]]  # most frequent afterstate
+        return jnp.where(ok, vals, -jnp.inf), z, ok
 
     def value(self, st, s, mm, i=0):
         """max_a' bootstrap value at s (mm: (NA,) marginal mask of the teammate's displacements)."""
@@ -465,7 +475,7 @@ class Algo:
         if self.kind == "after":
             # writes before reads on N, D, Nw (see the note on table copies below)
             N = st["N"].at[s, a, x].add(1)
-            D = st["D"].at[s, a, x].set(dself)
+            D = st["D"].at[s, a, x, dself].add(1.0)
             z = self.zt[s, i, dself, x]
             Nw = st["Nw"].at[z].add(1)
             B = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
@@ -579,8 +589,7 @@ def build_runner(
         the teammate effect it hopes for). Measures agent 0's plan without miscoordination."""
         ok = algo._ok(st["N"][0][s], mmtab[s][0], s, 0)
         if algo.kind == "after":
-            D = algo.dk[s, 0] if algo.hp["feas"] == "known" else st["D"][0][s]
-            vals = st["W"][0][algo.zt[s, 0, D, jnp.arange(NA)[None, :]]]
+            vals = algo.after_table(jax.tree_util.tree_map(lambda t: t[0], st), s, 0, mmtab[s][0])[0]
         else:
             vals = st["Q"][0][s]
         flat = jnp.argmax(jnp.where(ok, vals, -jnp.inf).reshape(-1))
@@ -679,7 +688,7 @@ def main():
     for kv in filter(None, args.hp.split(",")):
         k, v = kv.split("=")
         d = DEFAULTS[k]
-        extra[k] = (v == "True") if isinstance(d, bool) else type(d)(v) if isinstance(d, (int, float)) else v
+        extra[k] = (v == "True") if isinstance(d, bool) else type(d)(v) if isinstance(d, (int, float)) else float(v) if d is None else v
     tag = "@" + args.hp if args.hp else ""
     for base in asel:
         name = base + tag
