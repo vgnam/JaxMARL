@@ -1,5 +1,7 @@
 # TFQ-C v1: lạc quan khả tín trên tác động của đồng đội
 
+> **Đã bỏ (2026-12-14).** Hai động lực của bản này bị chính các phép đo của tôi bác: (O2) dịch reward làm sập cả IQL và hysteretic, không riêng họ Friend; (C3) kế hoạch chung của agent 0 cho cùng return với chính sách phi tập trung, nên không có phối hợp lệch do bảng khác nhau. Bản này chưa từng gửi phản biện. Hướng thay thế: `atfq_v1.md`.
+
 *Vòng 1 của vòng lặp đề xuất – phản biện thứ hai. Người đề xuất: Claude. Mục tiêu của vòng lặp: một phương pháp hơn Friend-Q **về mặt phương pháp**, không chỉ về điều kiện quan sát.*
 
 **Ràng buộc (của người dùng, không đổi):** DTDE, mỗi agent chỉ dùng thông tin cục bộ; ε-greedy chuẩn như IQL, lịch chung; không sửa RAC.

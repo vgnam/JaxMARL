@@ -252,6 +252,7 @@ class World:
 
 # ------------------------------------------------------------- algorithms
 DEFAULTS = dict(
+    center=0.0,  # reward centering rate (0 = off): rbar += center * alpha * TD error
     gamma=0.99,
     alpha=0.1,
     beta=0.01,
@@ -330,6 +331,9 @@ class Algo:
         self.kind, self.S, self.hp, self.zt, self.fe, self.dk = kind, S, hp, zt, fe, dk
 
     def init(self):
+        return dict(self._init(), rbar=jnp.zeros(()))
+
+    def _init(self):
         S = self.S
         q0 = self.hp["q_init"]
         if self.kind == "after":
@@ -403,6 +407,14 @@ class Algo:
         return jnp.argmin(jnp.where(cand, k, BIG).reshape(-1)) // NA
 
     def update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0):
+        """One TD update. With reward centering (Naik et al. 2024, value-based form) the agent
+        subtracts its own running estimate rbar of the reward rate, which removes the common
+        offset r/(1-gamma) from every value and leaves the greedy policy unchanged."""
+        c = self.hp["center"]
+        new, delta = self._update(st, key, s, a, x, r - st["rbar"] if c else r, s2, mm2, i, dself)
+        return dict(new, rbar=st["rbar"] + c * self.hp["alpha"] * delta)
+
+    def _update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0):
         hp, g = self.hp, self.hp["gamma"]
         if self.kind == "after":
             # writes before reads on N, D, Nw (see the note on table copies below)
@@ -416,7 +428,7 @@ class Algo:
             if hp["step"] == "initfree":
                 lr = jnp.maximum(1.0 / Nw[z], lr)
             W = st["W"]
-            return dict(st, W=W.at[z].add(lr * (y - W[z])))
+            return dict(st, W=W.at[z].add(lr * (y - W[z]))), y - W[z]
         if self.kind in ("joint", "jal"):
             # count first, then read the counts: reading N before writing it
             # makes XLA copy the whole table every step (15x slower)
@@ -429,24 +441,24 @@ class Algo:
             lr = hp["alpha"]
             if hp["step"] == "initfree":
                 lr = jnp.maximum(1.0 / N[s, a, x], lr)
-            return dict(st, Q=Q.at[s, a, x].add(lr * (y - Q[s, a, x])))
+            return dict(st, Q=Q.at[s, a, x].add(lr * (y - Q[s, a, x]))), y - Q[s, a, x]
         y = r + g * self.value(st, s2, mm2)
         Q = st["Q"]
         d = y - Q[s, a]
         if self.kind == "iql":
-            return dict(Q=Q.at[s, a].add(hp["alpha"] * d))
+            return dict(Q=Q.at[s, a].add(hp["alpha"] * d)), d
         if self.kind == "hysteretic":
-            return dict(Q=Q.at[s, a].add(jnp.where(d > 0, hp["alpha"], hp["beta"]) * d))
+            return dict(Q=Q.at[s, a].add(jnp.where(d > 0, hp["alpha"], hp["beta"]) * d)), d
         if self.kind == "lenient":
             # decay first, then read (old T = new T / decay): read-before-write copies the table
             T = st["T"].at[s, a].multiply(hp["temp_decay"])
             len_ = 1.0 - jnp.exp(-hp["lenient_K"] * T[s, a] / hp["temp_decay"])
             take = (d > 0) | (jax.random.uniform(key) > len_)
-            return dict(Q=Q.at[s, a].add(jnp.where(take, hp["alpha"] * d, 0.0)), T=T)
+            return dict(Q=Q.at[s, a].add(jnp.where(take, hp["alpha"] * d, 0.0)), T=T), d
         if self.kind == "bql":
             Qe = st["Qe"].at[s, a].add(hp["alpha_e"] * (y - st["Qe"][s, a]))
             gap = Qe[s, a] - Q[s, a]
-            return dict(Q=Q.at[s, a].add(hp["bql_alpha"] * jnp.where(gap > 0, 1.0, hp["lam"]) * gap), Qe=Qe)
+            return dict(Q=Q.at[s, a].add(hp["bql_alpha"] * jnp.where(gap > 0, 1.0, hp["lam"]) * gap), Qe=Qe), d
         raise ValueError(self.kind)
 
 
@@ -494,7 +506,9 @@ def _jal(Qs, Ns):
 
 
 # --------------------------------------------------------------- simulation
-def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start, eps_finish, eps_frac, n_evals, n_test):
+def build_runner(
+    world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start, eps_finish, eps_frac, n_evals, n_test, return_state=False
+):
     H = world.H
     agents = jnp.arange(2)
     decay = max(1, int(eps_frac * n_episodes))
@@ -511,7 +525,12 @@ def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start,
         """Diagnostic: both predators execute agent 0's best joint pair (its own action and
         the teammate effect it hopes for). Measures agent 0's plan without miscoordination."""
         ok = algo._ok(st["N"][0][s], mmtab[s][0], s, 0)
-        flat = jnp.argmax(jnp.where(ok, st["Q"][0][s], -jnp.inf).reshape(-1))
+        if algo.kind == "after":
+            D = algo.dk[s, 0] if algo.hp["feas"] == "known" else st["D"][0][s]
+            vals = st["W"][0][algo.zt[s, 0, D, jnp.arange(NA)[None, :]]]
+        else:
+            vals = st["Q"][0][s]
+        flat = jnp.argmax(jnp.where(ok, vals, -jnp.inf).reshape(-1))
         return jnp.stack([flat // NA, flat % NA])
 
     def rollout(st, key, eps, learn, cen=False):
@@ -537,7 +556,7 @@ def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start,
         keys = jax.random.split(key, n_test)
         _, ret, caps, soles = jax.vmap(lambda k: rollout(st, k, 0.0, False))(keys)
         cen = jnp.nan
-        if algo.kind == "joint":
+        if algo.kind in ("joint", "after"):
             cen = jax.vmap(lambda k: rollout(st, k, 0.0, False, True))(keys)[1].mean()
         return jnp.stack([ret.mean(), caps.mean(), soles.mean(), cen])
 
@@ -551,7 +570,9 @@ def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start,
 
     def run(key):
         st = jax.vmap(lambda _: algo.init())(agents)
-        (_, _), (train, ev) = jax.lax.scan(episode, (st, key), jnp.arange(n_episodes))
+        (st, _), (train, ev) = jax.lax.scan(episode, (st, key), jnp.arange(n_episodes))
+        if return_state:  # final tables, for diagnostics
+            return train, ev[every - 1 :: every], st
         return train, ev[every - 1 :: every]
 
     return jax.jit(jax.vmap(run))
@@ -564,6 +585,7 @@ def main():
     ap.add_argument("--episode_limit", type=int, default=100)
     ap.add_argument("--dynamics", default="D", choices=["D", "std"])
     ap.add_argument("--reward_shift", type=float, default=0.0, help="constant added to every step's reward")
+    ap.add_argument("--hp", default="", help="overrides for every selected algorithm, e.g. center=1.0,alpha=0.02")
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--episodes", type=int, default=5000)
     ap.add_argument("--eps_start", type=float, default=1.0)
@@ -597,12 +619,18 @@ def main():
     results = dict(optimum=opt, args=vars(args), defaults=DEFAULTS, algos={})
     if args.resume and (out / "results.json").exists():
         results["algos"] = json.loads((out / "results.json").read_text())["algos"]
-    for name in asel:
+    extra = {}
+    for kv in filter(None, args.hp.split(",")):
+        k, v = kv.split("=")
+        extra[k] = type(DEFAULTS[k])(v) if isinstance(DEFAULTS[k], (int, float)) else v
+    tag = "@" + args.hp if args.hp else ""
+    for base in asel:
+        name = base + tag
         if name in results["algos"]:
             print(f"{name:15s} (kept from results.json)", flush=True)
             continue
-        kind, over = ALGOS[name]
-        hp = {**DEFAULTS, **over}
+        kind, over = ALGOS[base]
+        hp = {**DEFAULTS, **over, **extra}
         algo = Algo(kind, world.S, hp, zt, fe, dk)
         runner = build_runner(
             world, algo, keytab, mmtab, args.episodes, args.eps_start, args.eps_finish, args.eps_frac, args.evals, args.test
