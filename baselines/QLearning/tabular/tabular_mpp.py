@@ -207,8 +207,12 @@ class World:
         c0, c1, c2 = s // (self.C * self.C), (s // self.C) % self.C, s % self.C
         return (c0 != c1) & (c0 != c2) & (c1 != c2)
 
-    def optimum(self, conf):
-        """Finite-horizon team-optimal expected return from the uniform start (MPP-D)."""
+    def optimum(self, conf, plan_slip=None):
+        """Finite-horizon team-optimal expected return from the uniform start (MPP-D).
+
+        With slip the backup averages over which predators are replaced by STAY. `plan_slip`
+        (default: the true slip) is the slip the planner believes in: plan_slip=0 gives the
+        return, under the true slip, of the plan that is optimal when nobody slips."""
         assert self.dynamics == "D"
         m, C, S = self.m, self.C, self.S
         P = self.env.penalty
@@ -235,8 +239,7 @@ class World:
         rew = np.where(cap, 1.0, np.where(cnt == 1, -P, 0.0))  # (S, A, A, 5)
         base = n0[..., None] * C * C + n1[..., None] * C  # (S, A, A, 1)
         nxt = base + prey2
-        V = np.zeros(S)
-        for _ in range(self.H):
+        def backup(V, p):
             Vg = V.reshape(C, C, C)
             tot = Vg.sum(-1)  # sum over prey cells for fixed predator cells
             # respawn on a free cell: not the two predators, not the old prey cell
@@ -247,8 +250,22 @@ class World:
             )
             vresp = (tot[n0[..., None], n1[..., None]] - excl) / (C - 3)
             cont = np.where(cap, vresp, V[nxt])
-            Qj = (rew + cont).mean(-1)  # prey move uniform
-            V = np.where(valid, Qj.reshape(S, -1).max(-1), 0.0)
+            q = (rew + cont).mean(-1)  # prey move uniform; (S, A, A)
+            if p:  # each predator's move is replaced by STAY with probability p, independently
+                q = ((1 - p) ** 2 * q + p * (1 - p) * (q[:, STAY, None, :] + q[:, :, STAY, None])
+                     + p * p * q[:, STAY, STAY, None, None])
+            return q.reshape(S, -1)
+
+        V = np.zeros(S)
+        Vp = np.zeros(S)  # the planner's own recursion when it believes in another slip
+        for _ in range(self.H):
+            Qt = backup(V, self.slip)
+            if plan_slip is None:
+                V = np.where(valid, Qt.max(-1), 0.0)
+            else:
+                Qp = backup(Vp, plan_slip)
+                Vp = np.where(valid, Qp.max(-1), 0.0)
+                V = np.where(valid, Qt[np.arange(S), Qp.argmax(-1)], 0.0)
         return float(V[valid].mean())
 
 
@@ -757,7 +774,7 @@ def main():
     fe, dk = (jnp.asarray(t) for t in world.kinematics_tables(conf))
     # returns are reported WITHOUT the shift (it adds H * shift to every return and
     # does not change the optimal policy), so numbers are comparable across shifts
-    opt = world.optimum(conf) if args.dynamics == "D" and not args.slip else float("nan")
+    opt = world.optimum(conf) if args.dynamics == "D" else float("nan")
     print(f"{tag}: team optimum (finite-horizon VI) = {opt:.3f}", flush=True)
 
     asel = list(ALGOS) if args.algos == "all" else args.algos.split(",")
