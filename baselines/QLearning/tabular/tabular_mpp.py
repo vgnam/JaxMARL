@@ -61,7 +61,11 @@ BIG = 1 << 30
 
 # ---------------------------------------------------------------- the world
 class World:
-    def __init__(self, map_size=4, penalty=1.0, episode_limit=100, dynamics="D"):
+    def __init__(self, map_size=4, penalty=1.0, episode_limit=100, dynamics="D", reward_shift=0.0):
+        # constant added to every step's reward: leaves the optimal policy
+        # unchanged (no termination) but moves all values relative to the
+        # initial Q of pairs that can never be visited
+        self.shift = float(reward_shift)
         self.env = ModifiedPredatorPrey(
             n_predators=2,
             n_prey=1,
@@ -110,7 +114,7 @@ class World:
         # displacement index of each predator (what the teammate sees)
         delta = moved[:2] - pos[:2]
         disp = jnp.argmax(jnp.all(delta[:, None, :] == _MOVES[None], -1), -1)
-        return new, reward.astype(jnp.float32), disp, captured[0], counts[0] == 1
+        return new, (reward + self.shift).astype(jnp.float32), disp, captured[0], counts[0] == 1
 
     def reset(self, key):
         return self.env.reset(key)[1].pos
@@ -132,6 +136,30 @@ class World:
         for chunk in np.array_split(np.arange(self.S), max(1, self.S // 1024)):
             out.append(np.asarray(f(jnp.asarray(chunk), aa, aa)))
         return np.concatenate(out)  # (S, NA, NA, 2) next cells of predator 0, 1
+
+    def displacement_table(self, conf):
+        """(S, NA, NA, 2): displacement index of predator 0 / 1 after (a0, a1)."""
+        m, C = self.m, self.C
+        s = np.arange(self.S)
+        cur = np.stack([s // (C * C), (s // C) % C], -1)
+        mv = np.asarray(_MOVES)
+        d = np.zeros(conf.shape, np.int32)
+        for j in range(2):
+            dr = conf[..., j] // m - (cur[:, j] // m)[:, None, None]
+            dc = conf[..., j] % m - (cur[:, j] % m)[:, None, None]
+            d[..., j] = np.argmax((dr[..., None] == mv[:, 0]) & (dc[..., None] == mv[:, 1]), -1)
+        return d
+
+    def marginal_mask(self, conf):
+        """(S, 2, NA) bool: row i = displacements of agent i's TEAMMATE that some joint
+        action produces at s (walls and the prey's cell excluded). What a per-agent
+        "available moves" mask can know; it ignores which a_i they are compatible with."""
+        d = self.displacement_table(conf)
+        mm = np.zeros((self.S, 2, NA), bool)
+        s = np.arange(self.S)[:, None, None]
+        for i in range(2):
+            mm[np.broadcast_to(s, d.shape[:3]), i, d[..., 1 - i]] = True
+        return mm
 
     def valid_states(self):
         s = np.arange(self.S)
@@ -197,6 +225,8 @@ DEFAULTS = dict(
     n_min=1,
     eta=0.0,
     lex=False,
+    q_init=0.0,  # initial Q of every entry
+    mask="none",  # "marginal": joint learners only max over teammate displacements possible at s
     xsrc="disp",  # what x is for joint learners: "disp" (effect) or "act" (true action)
 )
 
@@ -215,9 +245,15 @@ FAMILIES = {
     },
     "friendq": {"friendq": ("joint", dict(xsrc="act", n_min=0))},
     "friendq_inf": {"friendq_inf": ("joint", dict(xsrc="disp", n_min=0))},
+    # Friend-Q on inferred actions + mask of the teammate's moves blocked by walls / the prey
+    "friendq_inf_wm": {"friendq_inf_wm": ("joint", dict(xsrc="disp", n_min=0, mask="marginal"))},
+    # Friend-Q on inferred actions with pessimistic initial values (tabular fix for unvisited pairs)
+    "friendq_inf_pess": {"friendq_inf_pess": ("joint", dict(xsrc="disp", n_min=0, q_init=-300.0))},
     "tfq": {
         "tfq": ("joint", dict(xsrc="disp", n_min=1)),
         "tfq_lex": ("joint", dict(xsrc="disp", n_min=1, lex=True, eta=0.05)),
+        "tfq_lex_e0": ("joint", dict(xsrc="disp", n_min=1, lex=True, eta=0.0)),  # exact ties only
+        "tfq_lex_e0.005": ("joint", dict(xsrc="disp", n_min=1, lex=True, eta=0.005)),
     },
 }
 ALGOS = {v: spec for vs in FAMILIES.values() for v, spec in vs.items()}
@@ -229,53 +265,56 @@ class Algo:
 
     def init(self):
         S = self.S
+        q0 = self.hp["q_init"]
         if self.kind in ("joint", "jal"):
-            return dict(Q=jnp.zeros((S, NA, NA)), N=jnp.zeros((S, NA, NA), jnp.int32))
-        st = dict(Q=jnp.zeros((S, NA)))
+            return dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
+        st = dict(Q=jnp.full((S, NA), q0))
         if self.kind == "lenient":
             st["T"] = jnp.full((S, NA), self.hp["temp_init"])
         if self.kind == "bql":
             st["Qe"] = jnp.zeros((S, NA))
         return st
 
-    def _ok(self, N):
+    def _ok(self, N, mm):
         ok = N >= self.hp["n_min"]
+        if self.hp["mask"] == "marginal":
+            ok = ok & mm[None, :]
         return jnp.where(ok.any(), ok, True)
 
-    def value(self, st, s):
-        """max_a' bootstrap value at s."""
+    def value(self, st, s, mm):
+        """max_a' bootstrap value at s (mm: (NA,) marginal mask of the teammate's displacements)."""
         if self.kind == "joint":
             Q = st["Q"][s]
-            return jnp.where(self._ok(st["N"][s]), Q, -jnp.inf).max()
+            return jnp.where(self._ok(st["N"][s], mm), Q, -jnp.inf).max()
         if self.kind == "jal":
             return _jal(st["Q"][s], st["N"][s]).max()
         return st["Q"][s].max()
 
-    def greedy(self, st, s, i, keys):
+    def greedy(self, st, s, i, keys, mm):
         """keys: (NA, NA) global configuration key of (a0, a1) at s."""
         hp = self.hp
         if self.kind == "jal":
             return jnp.argmax(_jal(st["Q"][s], st["N"][s]))
         if self.kind != "joint":
             return jnp.argmax(st["Q"][s])
-        Qm = jnp.where(self._ok(st["N"][s]), st["Q"][s], -jnp.inf)  # (own, x)
+        Qm = jnp.where(self._ok(st["N"][s], mm), st["Q"][s], -jnp.inf)  # (own, x)
         if not hp["lex"]:
             return jnp.argmax(Qm.reshape(-1)) // NA
         k = jnp.where(i == 0, keys, keys.T)  # (own, x)
         cand = Qm >= Qm.max() - hp["eta"]
         return jnp.argmin(jnp.where(cand, k, BIG).reshape(-1)) // NA
 
-    def update(self, st, key, s, a, x, r, s2):
+    def update(self, st, key, s, a, x, r, s2, mm2):
         hp, g = self.hp, self.hp["gamma"]
         if self.kind in ("joint", "jal"):
             # count first, then read the counts: reading N before writing it
             # makes XLA copy the whole table every step (15x slower)
             N = st["N"].at[s, a, x].add(1)
             st = dict(Q=st["Q"], N=N)
-            y = r + g * self.value(st, s2)
+            y = r + g * self.value(st, s2, mm2)
             Q = st["Q"]
             return dict(Q=Q.at[s, a, x].add(hp["alpha"] * (y - Q[s, a, x])), N=N)
-        y = r + g * self.value(st, s2)
+        y = r + g * self.value(st, s2, mm2)
         Q = st["Q"]
         d = y - Q[s, a]
         if self.kind == "iql":
@@ -302,7 +341,7 @@ def _jal(Qs, Ns):
 
 
 # --------------------------------------------------------------- simulation
-def build_runner(world: World, algo: Algo, keytab, n_episodes, eps_start, eps_finish, eps_frac, n_evals, n_test):
+def build_runner(world: World, algo: Algo, keytab, mmtab, n_episodes, eps_start, eps_finish, eps_frac, n_evals, n_test):
     H = world.H
     agents = jnp.arange(2)
     decay = max(1, int(eps_frac * n_episodes))
@@ -310,7 +349,7 @@ def build_runner(world: World, algo: Algo, keytab, n_episodes, eps_start, eps_fi
     xsrc = algo.hp["xsrc"]
 
     def choose(st, s, key, eps):
-        g = jax.vmap(algo.greedy, (0, None, 0, None))(st, s, agents, keytab[s])
+        g = jax.vmap(algo.greedy, (0, None, 0, None, 0))(st, s, agents, keytab[s], mmtab[s])
         k1, k2 = jax.random.split(key)
         rnd = jax.random.randint(k1, (2,), 0, NA)
         return jnp.where(jax.random.uniform(k2, (2,)) < eps, rnd, g)
@@ -325,10 +364,10 @@ def build_runner(world: World, algo: Algo, keytab, n_episodes, eps_start, eps_fi
             s2 = world.index(pos2)
             if learn:
                 x = (acts if xsrc == "act" else disp)[::-1]  # teammate's action / effect
-                st = jax.vmap(algo.update, (0, 0, None, 0, 0, None, None))(
-                    st, jax.random.split(ku, 2), s, acts, x, r, s2
+                st = jax.vmap(algo.update, (0, 0, None, 0, 0, None, None, 0))(
+                    st, jax.random.split(ku, 2), s, acts, x, r, s2, mmtab[s2]
                 )
-            return (st, pos2, key, ret + r, caps + cap, soles + sole), None
+            return (st, pos2, key, ret + r - world.shift, caps + cap, soles + sole), None
 
         k0, key = jax.random.split(key)
         (st, _, _, ret, caps, soles), _ = jax.lax.scan(step, (st, world.reset(k0), key, 0.0, 0, 0), None, length=H)
@@ -360,6 +399,7 @@ def main():
     ap.add_argument("--penalty", type=float, default=1.0)
     ap.add_argument("--episode_limit", type=int, default=100)
     ap.add_argument("--dynamics", default="D", choices=["D", "std"])
+    ap.add_argument("--reward_shift", type=float, default=0.0, help="constant added to every step's reward")
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--episodes", type=int, default=5000)
     ap.add_argument("--eps_start", type=float, default=1.0)
@@ -372,13 +412,18 @@ def main():
     ap.add_argument("--resume", action="store_true", help="keep algorithms already in results.json")
     args = ap.parse_args()
 
-    world = World(args.map_size, args.penalty, args.episode_limit, args.dynamics)
+    world = World(args.map_size, args.penalty, args.episode_limit, args.dynamics, args.reward_shift)
     tag = f"mpp{args.dynamics}_m{args.map_size}_P{args.penalty}_H{args.episode_limit}"
+    if args.reward_shift:
+        tag += f"_shift{args.reward_shift}"
     out = Path(args.out) / tag
     out.mkdir(parents=True, exist_ok=True)
 
     conf = world.config_table()  # (S, A, A, 2)
     keytab = jnp.asarray(conf[..., 0] * world.C + conf[..., 1], jnp.int32)
+    mmtab = jnp.asarray(world.marginal_mask(conf))
+    # returns are reported WITHOUT the shift (it adds H * shift to every return and
+    # does not change the optimal policy), so numbers are comparable across shifts
     opt = world.optimum(conf) if args.dynamics == "D" else float("nan")
     print(f"{tag}: team optimum (finite-horizon VI) = {opt:.3f}", flush=True)
 
@@ -394,7 +439,7 @@ def main():
         hp = {**DEFAULTS, **over}
         algo = Algo(kind, world.S, hp)
         runner = build_runner(
-            world, algo, keytab, args.episodes, args.eps_start, args.eps_finish, args.eps_frac, args.evals, args.test
+            world, algo, keytab, mmtab, args.episodes, args.eps_start, args.eps_finish, args.eps_frac, args.evals, args.test
         )
         t0 = time.time()
         train, ev = jax.block_until_ready(runner(jax.random.split(jax.random.PRNGKey(0), args.seeds)))
@@ -419,8 +464,9 @@ def main():
             flush=True,
         )
         (out / "results.json").write_text(json.dumps(results, indent=1))
-    write_summary(results, asel, out / "summary.md", tag)
-    plot(results, asel, out / "curves.png", tag, args)
+    done = list(results["algos"])  # everything in results.json, including resumed runs
+    write_summary(results, done, out / "summary.md", tag)
+    plot(results, done, out / "curves.png", tag, args)
 
 
 def write_summary(res, asel, path, tag):
