@@ -100,7 +100,7 @@ Cả hai agent tính bảng U_i(a, x′) tại s từ W_i của mình.
 |---|---|---|---|---|---|
 | *tham chiếu ngoài DTDE:* Friend-Q (thấy hành động) | 33.29 ± 0.21 | 27.20 | 33.33 ± 0.29 | 33.32 ± 0.12 | 27.34 |
 | TFQ | 28.63 ± 0.55 | 20.86 | 27.81 ± 0.47 | 27.86 ± 0.37 | 20.98 |
-| TFQ + dự đoán theo thứ tự | 32.72 ± 0.25 | 24.78 | «T1F» | «T1L» | «T1A» |
+| TFQ + dự đoán theo thứ tự | 32.72 ± 0.25 | 24.78 | 32.77 ± 0.20 | 32.62 ± 0.11 | 25.02 |
 | **ATFQ** | 33.99 ± 0.21 | 32.09 | 33.70 ± 0.32 | 33.62 ± 0.12 | 32.00 |
 | **ATFQ + dự đoán theo thứ tự** | 33.73 ± 0.26 | 31.84 | 33.43 ± 0.30 | 33.77 ± 0.10 | 31.88 |
 | ATFQ-F (oracle kinematics) | 33.70 ± 0.26 | 33.54 | – | – | – |
@@ -127,7 +127,7 @@ Hiệu ghép cặp:
 | TFQ (lệch tự nhiên) | 28.63 ± 0.55 | 32.61 ± 0.23 | **32.72 ± 0.25** | 32.88 |
 | ATFQ (giống nhau) | 33.99 ± 0.21 | 33.29 ± 0.28 | 33.73 ± 0.26 | 33.73 |
 
-Hiệu ghép cặp so với luật Friend: bỏ cập nhật **+4.05 ± 0.62**; TFQ **+4.09 ± 0.45**«T1D». So với KL của v2: +0.47 ± 0.41 và +0.11 ± 0.29 (không khác), nhưng luật mới không còn mất 0.70 khi bảng giống nhau.
+Hiệu ghép cặp so với luật Friend: bỏ cập nhật **+4.05 ± 0.62**; TFQ **+4.09 ± 0.45** (bộ seed 1, chưa dùng để chỉnh: **+4.96 ± 0.44**, 5 cuối +4.76 ± 0.30). So với KL của v2: +0.47 ± 0.41 và +0.11 ± 0.29 (không khác), nhưng luật mới không còn mất 0.70 khi bảng giống nhau.
 
 Thực thi chéo (`cross_eval.py`, 4 seed, cùng bảng, đổi luật lúc thực thi) cho thấy lợi ích nằm ở khâu thực thi chứ không ở khâu học: bảng lệch 25.80 (Friend) → 30.06 (dự đoán); bảng giống 30.59 → 30.55.
 
@@ -179,7 +179,7 @@ Thời gian cho 20k episode × 16 seed trên 4 lõi CPU (ba luồng chạy song 
 - **L2.** Thiên lệch tiệm cận dưới nhiễu thực thi (A3), tăng theo mức nhiễu. Chưa có cách sửa mà vẫn DTDE.
 - **L3.** Quan sát đầy đủ, 2 agent, dạng bảng, một họ môi trường (MPP 4×4). Với quan sát cục bộ agent không đọc được z và hai bảng không còn giống nhau theo cấu trúc; đó mới là nơi luật §2.3 có thể thật sự cần. **Chưa thử.**
 - **L4.** Chưa làm theo yêu cầu của người phản biện: lưới siêu tham số đầy đủ với chọn trên seed riêng (mới có một bộ seed xác nhận); Double-Q/LCB cho TFQ; QSS/I2Q dạng bảng; bộ học afterstate tập trung; niềm tin có điều kiện theo hành động của mình; bước học giảm không sàn; chạy lại 5×5; n > 2.
-- **L5.** m, λ của luật dự đoán được chọn trên bộ seed 0 (thử nhanh 4 seed). Chỉ ATFQ, ATFQ + dự đoán, Friend-Q, TFQ«T1N» được chạy lại trên bộ seed 1.
+- **L5.** m, λ của luật dự đoán được chọn trên bộ seed 0 (thử nhanh 4 seed). Chỉ ATFQ, ATFQ + dự đoán, Friend-Q, TFQ, TFQ + dự đoán được chạy lại trên bộ seed 1.
 
 ## 6. Phần mới, nói hẹp
 Không có thành phần nào mới về nguyên lý: afterstate (Sutton & Barto §6.8; Powell), Friend-Q (Littman 2001), quy ước theo thứ tự (Boutilier 1996), đáp theo tần suất (Claus & Boutilier 1998), Q-learning bất đối xứng (Könönen 2004), OAL (Wang & Sandholm 2002). Phần tôi cho là đáng giữ:
