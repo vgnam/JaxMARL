@@ -118,6 +118,7 @@ class Transition:
 class CustomTrainState(TrainState):
     target_network_params: Any
     trust: Any  # (N,) running hit rate of each agent's prediction of agent 0
+    rbar: Any  # (N,) each agent's own estimate of the reward rate (reward centering)
     timesteps: int = 0
     n_updates: int = 0
     grad_steps: int = 0
@@ -142,6 +143,7 @@ def make_train(config, env):
     gate = float(config.get("GATE_PROB", 0.005))
     trust_lr = float(config.get("TRUST_LR", 0.001))
     fixed_trust = config.get("TRUST_FIXED", None)
+    center_lr = float(config.get("CENTER_LR", 0.01))
     assert kin in ("model", "oracle") and rule in ("friend", "ordered")
 
     eps_scheduler = optax.linear_schedule(
@@ -263,6 +265,7 @@ def make_train(config, env):
                 params=params,
                 target_network_params=params,
                 trust=jnp.full((N,), trust0),
+                rbar=jnp.zeros((N,)),
                 tx=tx,
             )
 
@@ -288,7 +291,7 @@ def make_train(config, env):
         buffer = FlatTrajectoryBuffer(buffer, sample)
         buffer_state = buffer.init(sample)
 
-        def agent_loss(params, target_params, i, batch):
+        def agent_loss(params, target_params, rbar, i, batch):
             """Losses of agent i on a batch of its own transitions (leaves (T, B, ...))."""
             j = 1 - i
             pos, pos_next = batch.pos, batch.pos_next
@@ -305,8 +308,12 @@ def make_train(config, env):
                 return cand_values(target_params["w"], zc).reshape(-1)[jnp.argmax(on)]
 
             v_next = jax.vmap(jax.vmap(next_value))(pos_next)
-            target = batch.reward + config["GAMMA"] * v_next
-            v_loss = (valid * (w - jax.lax.stop_gradient(target)) ** 2).sum() / n_valid
+            # reward centering (Naik et al. 2024): the agent subtracts its own estimate of the
+            # reward rate, which removes the common offset r / (1 - gamma) the values would
+            # otherwise have to climb to through the target network
+            target = jax.lax.stop_gradient(batch.reward - rbar + config["GAMMA"] * v_next)
+            td = (valid * (target - w)).sum() / n_valid
+            v_loss = (valid * (w - target) ** 2).sum() / n_valid
 
             # own model: which (own displacement, teammate displacement) follows (o, a_i)
             d_own = displacement(pos_next[..., i, :] - pos[..., i, :])
@@ -324,7 +331,7 @@ def make_train(config, env):
             acc_own = (valid * (jnp.argmax(own_given, -1) == d_own)).sum() / n_valid
             acc_mate = (valid * (jnp.argmax(p3.sum(-2), -1) == d_mate)).sum() / n_valid
             over = (valid * (v_next - w)).sum() / n_valid  # bootstrap value minus current value
-            aux = (v_loss, m_loss, acc_own, acc_mate, (valid * w).sum() / n_valid, over)
+            aux = (v_loss, m_loss, acc_own, acc_mate, (valid * w).sum() / n_valid, over, jax.lax.stop_gradient(td))
             return v_loss + config.get("MODEL_LOSS_WEIGHT", 1.0) * m_loss, aux
 
         def _update_step(runner_state, unused):
@@ -377,15 +384,18 @@ def make_train(config, env):
                 batch = jax.tree.map(lambda x: jnp.swapaxes(x[:, 0], 0, 1), batch)  # (T, B, ...)
 
                 def _loss_fn(params):
-                    loss, aux = jax.vmap(agent_loss, in_axes=(P_AXIS, P_AXIS, 0, None))(
-                        params, train_state.target_network_params, jnp.arange(N), batch
+                    loss, aux = jax.vmap(agent_loss, in_axes=(P_AXIS, P_AXIS, 0, 0, None))(
+                        params, train_state.target_network_params, train_state.rbar, jnp.arange(N), batch
                     )
-                    return loss.sum(), jax.tree.map(lambda x: x.mean(), aux)
+                    return loss.sum(), aux
 
                 (_, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(train_state.params)
                 train_state = train_state.apply_gradients(grads=grads)
-                train_state = train_state.replace(grad_steps=train_state.grad_steps + 1)
-                return (train_state, rng), aux
+                train_state = train_state.replace(
+                    grad_steps=train_state.grad_steps + 1,
+                    rbar=train_state.rbar + center_lr * aux[-1],
+                )
+                return (train_state, rng), jax.tree.map(lambda x: x.mean(), aux[:-1])
 
             rng, _rng = jax.random.split(rng)
             is_learn_time = buffer.can_sample(buffer_state) & (train_state.timesteps > config["LEARNING_STARTS"])
@@ -424,6 +434,7 @@ def make_train(config, env):
                 "candidates": n_ok.mean(),
                 "hit_rate_follower": hits[:, 1:].mean(),
                 "trust_follower": train_state.trust[1:].mean(),
+                "rbar": train_state.rbar.mean(),
                 "eps": eps_scheduler(train_state.n_updates),
             }
             metrics.update(jax.tree.map(lambda x: x.mean(), infos))
@@ -452,7 +463,7 @@ def make_train(config, env):
                     if config.get("PRINT_PROGRESS", True):
                         print(
                             "[atfq] seed {seed} step {env_step:.0f} test_return {r:.2f} captures {c:.1f} "
-                            "sole {s:.1f} loss {loss:.4f} W {qvals:.2f} next-W {next_minus_current:.3f} "
+                            "sole {s:.1f} loss {loss:.4f} rbar {rbar:.3f} W {qvals:.2f} next-W {next_minus_current:.3f} "
                             "acc own {model_acc_own:.2f} mate {model_acc_mate:.2f} cand {candidates:.1f} "
                             "hit {hit_rate_follower:.2f} trust {trust_follower:.2f} eps {eps:.2f}".format(
                                 r=row.get("test_returned_episode_returns", float("nan")),
