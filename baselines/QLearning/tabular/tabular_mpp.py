@@ -283,10 +283,11 @@ class Algo:
         if self.kind == "hysteretic":
             return dict(Q=Q.at[s, a].add(jnp.where(d > 0, hp["alpha"], hp["beta"]) * d))
         if self.kind == "lenient":
-            T = st["T"]
-            len_ = 1.0 - jnp.exp(-hp["lenient_K"] * T[s, a])
+            # decay first, then read (old T = new T / decay): read-before-write copies the table
+            T = st["T"].at[s, a].multiply(hp["temp_decay"])
+            len_ = 1.0 - jnp.exp(-hp["lenient_K"] * T[s, a] / hp["temp_decay"])
             take = (d > 0) | (jax.random.uniform(key) > len_)
-            return dict(Q=Q.at[s, a].add(jnp.where(take, hp["alpha"] * d, 0.0)), T=T.at[s, a].multiply(hp["temp_decay"]))
+            return dict(Q=Q.at[s, a].add(jnp.where(take, hp["alpha"] * d, 0.0)), T=T)
         if self.kind == "bql":
             Qe = st["Qe"].at[s, a].add(hp["alpha_e"] * (y - st["Qe"][s, a]))
             gap = Qe[s, a] - Q[s, a]
@@ -368,6 +369,7 @@ def main():
     ap.add_argument("--test", type=int, default=32)
     ap.add_argument("--algos", default="all")
     ap.add_argument("--out", default="research_notes/dtde_cmdp_survey_2026-12-13/experiments/tabular_mpp")
+    ap.add_argument("--resume", action="store_true", help="keep algorithms already in results.json")
     args = ap.parse_args()
 
     world = World(args.map_size, args.penalty, args.episode_limit, args.dynamics)
@@ -382,7 +384,12 @@ def main():
 
     asel = list(ALGOS) if args.algos == "all" else args.algos.split(",")
     results = dict(optimum=opt, args=vars(args), defaults=DEFAULTS, algos={})
+    if args.resume and (out / "results.json").exists():
+        results["algos"] = json.loads((out / "results.json").read_text())["algos"]
     for name in asel:
+        if name in results["algos"]:
+            print(f"{name:15s} (kept from results.json)", flush=True)
+            continue
         kind, over = ALGOS[name]
         hp = {**DEFAULTS, **over}
         algo = Algo(kind, world.S, hp)
@@ -411,7 +418,7 @@ def main():
             f"  caps {r['final_captures']:5.1f}  sole {r['final_sole_hunts']:5.1f}  ({r['seconds']:.0f}s)",
             flush=True,
         )
-    (out / "results.json").write_text(json.dumps(results, indent=1))
+        (out / "results.json").write_text(json.dumps(results, indent=1))
     write_summary(results, asel, out / "summary.md", tag)
     plot(results, asel, out / "curves.png", tag, args)
 
