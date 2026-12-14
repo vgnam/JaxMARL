@@ -21,6 +21,11 @@ MARL"), DAC (arXiv 2509.15519), hysteretic/lenient Q.
     proposal is judged against, and a review should not grade a DTDE method on that comparison.
   - The comparisons that count are **within DTDE**: IQL, hysteretic / lenient Q, Distributed Q,
     I2Q / QSS, RAC, DAC, and the user's own methods; plus the exact optimum where it can be computed.
+- **2026-12-14, right after:** "và chúng ta ko care đến CTDE".
+  - My reading: CTDE (and anything else outside local information) is **out of scope**. Do not add
+    such baselines, do not spend runs on them, and do not build claims, limits or review scores
+    around them. The Friend-Q numbers already measured stay on file as a diagnostic only and move
+    out of the main tables.
   - Precision note (mine): Friend-Q is not CTDE in the strict sense (no centralized training), but it
     needs the teammate's action, so it is outside "local information only" all the same.
 - Earlier standing constraints (2026-12-13/14): every method must be DTDE with each agent's context
