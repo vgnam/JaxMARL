@@ -31,7 +31,8 @@ def ret(table, key):
     return jax.lax.scan(step, (world.reset(k0), key, 0.0), None, length=world.H)[0][2]
 
 for o in [dict(), dict(lex=True, eta=1e-6), dict(follow="mode"), dict(follow="kl", kappa=1.6),
-          dict(follow="mode", prior=1.0, eta=1e-6), dict(follow="kl", kappa=1.6, prior=1.0, eta=1e-6)]:
+          dict(follow="mode", prior=1.0, eta=1e-6), dict(follow="kl", kappa=1.6, prior=1.0, eta=1e-6),
+          dict(follow="hit", prior=2.0, eta=1e-6)]:
     algo = T.Algo(kind, S, dict(T.DEFAULTS, **hp0, **o), zt, jnp.asarray(fe), jnp.asarray(dk))
     st = jax.vmap(lambda _: dict(algo.init(), W=jnp.asarray(Ws, jnp.float32)))(agents)
     f = lambda s: jax.vmap(algo.greedy, (0, None, 0, None, 0))(st, s, agents, keytab[s], mmtab[s])

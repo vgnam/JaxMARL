@@ -46,6 +46,10 @@ rules = [dict(), dict(follow="mode"), dict(follow="kl", kappa=0.3), dict(follow=
          dict(follow="kl", kappa=1.0, kauto=True, prior=1.0), dict(follow="kl", kappa=1.0, kauto=True, prior=2.0),
          dict(follow="kl", kappa=1.0, kauto=True, prior=5.0)]
 if len(sys.argv) > 5: rules = [rules[0]] + rules[-3:]
+if len(sys.argv) > 5 and sys.argv[5] == "hit":  # needs tables trained with follow="hit" (they hold H)
+    rules = [dict(), dict(follow="kl", kappa=0.3), dict(follow="kl", kappa=1.6), dict(follow="kl", kappa=1.0, kauto=True, prior=2.0),
+             dict(follow="hit", prior=1.0), dict(follow="hit", prior=2.0), dict(follow="hit", prior=5.0),
+             dict(follow="hit", prior=2.0, kappa=0.3)]
 keys = jax.random.split(jax.random.PRNGKey(7), NTEST)
 ref = None
 for o in rules:

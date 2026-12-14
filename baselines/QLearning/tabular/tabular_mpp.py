@@ -354,12 +354,15 @@ class Algo:
                 # kinematics. Deterministic moves give one-hot rows; with slip the value of an own
                 # action is the expectation over its own displacement.
                 D=jnp.zeros((S, NA, NA, NA), jnp.float32),
+                **({"H": jnp.zeros((S, 2))} if self.hp["follow"] == "hit" else {}),
             )
         if self.kind in ("joint", "jal"):
             st = dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
             if self.hp["kappa"] is not None or self.hp["follow"] != "none":
                 # recency-weighted counts of the teammate's effect at s
                 st["B"] = jnp.ones((S, NA)) * (self.hp["follow"] == "none")
+            if self.hp["follow"] == "hit":
+                st["H"] = jnp.zeros((S, 2))
             return st
         st = dict(Q=jnp.full((S, NA), q0))
         if self.kind == "lenient":
@@ -421,6 +424,15 @@ class Algo:
             return _jal(st["Q"][s], st["N"][s]).max()
         return st["Q"][s].max()
 
+    def _hit(self, st, s, x, vals):
+        """Recency-weighted record at s of whether the teammate's observed effect x was the one
+        this agent's own table predicted for it (hits, visits). The prediction is made with the
+        values held at that moment, so a stale history is not mistaken for a disagreement."""
+        col = vals.max(0)
+        xhat = jnp.argmax(col >= col.max() - self.hp["eta"])
+        add = jnp.stack([(x == xhat) * 1.0, 1.0]) * (col.max() > -jnp.inf)
+        return st["H"].at[s].multiply(1.0 - self.hp["lam_b"]).at[s].add(add)
+
     def greedy(self, st, s, i, keys, mm):
         """keys: (NA, NA) global configuration key of (a0, a1) at s."""
         hp = self.hp
@@ -447,7 +459,8 @@ class Algo:
                 # leader picks, among its best actions, the one with the smallest own displacement.
                 col = vals.max(0)  # best value reachable for each leader effect
                 xhat = jnp.argmax(col >= col.max() - hp["eta"])
-                b = b + hp["prior"] * (jnp.arange(NA) == xhat) * (col.max() > -jnp.inf)
+                if hp["follow"] != "hit":
+                    b = b + hp["prior"] * (jnp.arange(NA) == xhat) * (col.max() > -jnp.inf)
                 if hp["kauto"]:
                     # radius from how well the prediction has held at s: an effect keeps the
                     # follower's full hope only if it is at least as frequent as the prediction's
@@ -461,7 +474,17 @@ class Algo:
                         dmode = jnp.argmax(st["D"][s].sum(1), -1)  # most frequent own displacement per action
                     cand = own >= own.max() - hp["eta"]
                     lead = jnp.argmin(jnp.where(cand, dmode * NA + jnp.arange(NA), BIG))
-            if hp["follow"] == "mode":
+            if hp["follow"] == "hit":
+                # Trust the own-table prediction as far as it has been right at s (rho), and the
+                # observed history for the rest: p = rho * [x = xhat] + (1 - rho) * b_hist.
+                h = st["H"][s]
+                rho = (h[0] + hp["prior"]) / jnp.maximum(h[1] + hp["prior"], 1e-9)
+                rho = jnp.where(b.sum() > 0, rho, 1.0)
+                p = rho * (jnp.arange(NA) == xhat) + (1.0 - rho) * b / jnp.maximum(b.sum(), 1e-9)
+                logw = jnp.log(p + 1e-4)[None, :] + jnp.where(ok, 0.0, -jnp.inf)
+                v = jax.vmap(_kl_optimistic, (0, 0, None))(logw, jnp.where(ok, vals, 0.0), kappa or 0.0)
+                ans = jnp.argmax(jnp.where(ok.any(-1), v, -jnp.inf))
+            elif hp["follow"] == "mode":
                 resp = vals[:, jnp.argmax(b)]
                 ans = jnp.where((b.sum() > 0) & (resp.max() > -jnp.inf), jnp.argmax(resp), lead)
             else:  # "kl": best expectation within kappa nats of the predicted distribution
@@ -486,15 +509,15 @@ class Algo:
         cand = Qm >= Qm.max() - hp["eta"]
         return jnp.argmin(jnp.where(cand, k, BIG).reshape(-1)) // NA
 
-    def update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0):
+    def update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0, mm=None):
         """One TD update. With reward centering (Naik et al. 2024, value-based form) the agent
         subtracts its own running estimate rbar of the reward rate, which removes the common
         offset r/(1-gamma) from every value and leaves the greedy policy unchanged."""
         c = self.hp["center"]
-        new, delta = self._update(st, key, s, a, x, r - st["rbar"] if c else r, s2, mm2, i, dself)
+        new, delta = self._update(st, key, s, a, x, r - st["rbar"] if c else r, s2, mm2, i, dself, mm)
         return dict(new, rbar=st["rbar"] + c * self.hp["alpha"] * delta)
 
-    def _update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0):
+    def _update(self, st, key, s, a, x, r, s2, mm2, i=0, dself=0, mm=None):
         hp, g = self.hp, self.hp["gamma"]
         if self.kind == "after":
             # writes before reads on N, D, Nw (see the note on table copies below)
@@ -504,6 +527,8 @@ class Algo:
             Nw = st["Nw"].at[z].add(1)
             B = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
             st = dict(st, N=N, D=D, Nw=Nw, B=B)
+            if hp["follow"] == "hit":  # counts of this step are already in (cheaper than copying the tables)
+                st["H"] = self._hit(st, s, x, self.after_table(st, s, i, mm)[0])
             W = st["W"]
             v2 = self.value(st, s2, mm2, i)
             # nothing known at s2 yet: bootstrap from this afterstate's own value. The rule
@@ -522,6 +547,8 @@ class Algo:
             st = dict(st, N=N)
             if self.kind == "joint" and (hp["kappa"] is not None or hp["follow"] != "none"):
                 st["B"] = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
+            if hp["follow"] == "hit":
+                st["H"] = self._hit(st, s, x, jnp.where(self._ok(N[s], mm, s, i), st["Q"][s], -jnp.inf))
             y = r + g * self.value(st, s2, mm2, i)
             Q = st["Q"]
             lr = hp["alpha"]
@@ -629,8 +656,8 @@ def build_runner(
             s2 = world.index(pos2)
             if learn:
                 x = (acts if xsrc == "act" else disp)[::-1]  # teammate's action / effect
-                st = jax.vmap(algo.update, (0, 0, None, 0, 0, None, None, 0, 0, 0))(
-                    st, jax.random.split(ku, 2), s, acts, x, r, s2, mmtab[s2], agents, disp
+                st = jax.vmap(algo.update, (0, 0, None, 0, 0, None, None, 0, 0, 0, 0))(
+                    st, jax.random.split(ku, 2), s, acts, x, r, s2, mmtab[s2], agents, disp, mmtab[s]
                 )
             return (st, pos2, key, ret + r - world.shift, caps + cap, soles + sole), None
 
@@ -674,6 +701,7 @@ def main():
     ap.add_argument("--slip", type=float, default=0.0, help="probability that a predator's move is replaced by STAY")
     ap.add_argument("--hp", default="", help="overrides for every selected algorithm, e.g. center=1.0,alpha=0.02")
     ap.add_argument("--seeds", type=int, default=16)
+    ap.add_argument("--seed", type=int, default=0, help="base PRNG seed (non-zero: a separate result folder)")
     ap.add_argument("--episodes", type=int, default=5000)
     ap.add_argument("--eps_start", type=float, default=1.0)
     ap.add_argument("--eps_finish", type=float, default=0.05)
@@ -691,6 +719,8 @@ def main():
         tag += f"_shift{args.reward_shift}"
     if args.slip:
         tag += f"_slip{args.slip}"
+    if args.seed:
+        tag += f"_seed{args.seed}"
     out = Path(args.out) / tag
     out.mkdir(parents=True, exist_ok=True)
 
@@ -726,7 +756,7 @@ def main():
             world, algo, keytab, mmtab, args.episodes, args.eps_start, args.eps_finish, args.eps_frac, args.evals, args.test
         )
         t0 = time.time()
-        train, ev = jax.block_until_ready(runner(jax.random.split(jax.random.PRNGKey(0), args.seeds)))
+        train, ev = jax.block_until_ready(runner(jax.random.split(jax.random.PRNGKey(args.seed), args.seeds)))
         ev = np.asarray(ev)  # (seeds, evals, 3)
         fin = ev[:, -1]
         results["algos"][name] = dict(
@@ -740,6 +770,8 @@ def main():
             auc_return=float(ev[:, :, 0].mean()),
             curve=ev[:, :, 0].mean(0).tolist(),
             seeds_final=fin[:, 0].tolist(),
+            seeds_last5=ev[:, -5:, 0].mean(1).tolist(),  # per seed: mean of the last 5 evaluations
+            seeds_auc=ev[:, :, 0].mean(1).tolist(),
             seconds=time.time() - t0,
         )
         r = results["algos"][name]
