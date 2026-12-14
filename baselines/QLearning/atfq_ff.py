@@ -317,8 +317,15 @@ def make_train(config, env):
             logp = jax.nn.log_softmax(logits, axis=-1)
             label = d_own * A + d_mate
             m_loss = -(valid * jnp.take_along_axis(logp, label[..., None], axis=-1).squeeze(-1)).sum() / n_valid
-            acc = (valid * (jnp.argmax(logits, -1) == label)).sum() / n_valid
-            return v_loss + config.get("MODEL_LOSS_WEIGHT", 1.0) * m_loss, (v_loss, m_loss, acc, (valid * w).sum() / n_valid)
+            # own displacement given the effect that happened (should go to 1), and the teammate's
+            # effect alone (bounded by how predictable the teammate is)
+            p3 = jax.nn.softmax(logits, axis=-1).reshape(logits.shape[:-1] + (A, A))
+            own_given = jnp.take_along_axis(p3, d_mate[..., None, None], axis=-1).squeeze(-1)
+            acc_own = (valid * (jnp.argmax(own_given, -1) == d_own)).sum() / n_valid
+            acc_mate = (valid * (jnp.argmax(p3.sum(-2), -1) == d_mate)).sum() / n_valid
+            over = (valid * (v_next - w)).sum() / n_valid  # bootstrap value minus current value
+            aux = (v_loss, m_loss, acc_own, acc_mate, (valid * w).sum() / n_valid, over)
+            return v_loss + config.get("MODEL_LOSS_WEIGHT", 1.0) * m_loss, aux
 
         def _update_step(runner_state, unused):
             train_state, buffer_state, test_state, rng = runner_state
@@ -382,7 +389,7 @@ def make_train(config, env):
 
             rng, _rng = jax.random.split(rng)
             is_learn_time = buffer.can_sample(buffer_state) & (train_state.timesteps > config["LEARNING_STARTS"])
-            zeros = tuple(jnp.zeros(config["NUM_EPOCHS"]) for _ in range(4))
+            zeros = tuple(jnp.zeros(config["NUM_EPOCHS"]) for _ in range(6))
             (train_state, rng), aux = jax.lax.cond(
                 is_learn_time,
                 lambda ts, k: jax.lax.scan(_learn_phase, (ts, k), None, config["NUM_EPOCHS"]),
@@ -390,7 +397,7 @@ def make_train(config, env):
                 train_state,
                 _rng,
             )
-            v_loss, m_loss, m_acc, w_mean = aux
+            v_loss, m_loss, acc_own, acc_mate, w_mean, over = aux
 
             train_state = jax.lax.cond(
                 train_state.n_updates % config["TARGET_UPDATE_INTERVAL"] == 0,
@@ -410,8 +417,10 @@ def make_train(config, env):
                 "grad_steps": train_state.grad_steps,
                 "loss": v_loss.mean(),
                 "model_loss": m_loss.mean(),
-                "model_acc": m_acc.mean(),
+                "model_acc_own": acc_own.mean(),
+                "model_acc_mate": acc_mate.mean(),
                 "qvals": w_mean.mean(),
+                "next_minus_current": over.mean(),
                 "candidates": n_ok.mean(),
                 "hit_rate_follower": hits[:, 1:].mean(),
                 "trust_follower": train_state.trust[1:].mean(),
@@ -443,8 +452,9 @@ def make_train(config, env):
                     if config.get("PRINT_PROGRESS", True):
                         print(
                             "[atfq] seed {seed} step {env_step:.0f} test_return {r:.2f} captures {c:.1f} "
-                            "sole {s:.1f} loss {loss:.4f} model_acc {model_acc:.3f} cand {candidates:.1f} "
-                            "trust {trust_follower:.2f} eps {eps:.2f}".format(
+                            "sole {s:.1f} loss {loss:.4f} W {qvals:.2f} next-W {next_minus_current:.3f} "
+                            "acc own {model_acc_own:.2f} mate {model_acc_mate:.2f} cand {candidates:.1f} "
+                            "hit {hit_rate_follower:.2f} trust {trust_follower:.2f} eps {eps:.2f}".format(
                                 r=row.get("test_returned_episode_returns", float("nan")),
                                 c=row.get("test_captures", float("nan")),
                                 s=row.get("test_sole_hunts", float("nan")),

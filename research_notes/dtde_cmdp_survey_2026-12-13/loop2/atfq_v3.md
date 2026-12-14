@@ -4,6 +4,8 @@
 
 **Ràng buộc của người dùng (không đổi):** DTDE, mỗi agent chỉ dùng thông tin cục bộ; ε-greedy chuẩn như IQL; không sửa RAC.
 
+**Chỉ dẫn của người dùng (2026-12-14).** Phương pháp nhìn được hành động đồng đội hoặc huấn luyện tập trung nằm ngoài phạm vi; thua chúng không phải là một phát hiện. Friend-Q trong bản này chỉ là **dòng tham chiếu ngoài DTDE** (cho biết thiếu thông tin về hành động thì mất bao nhiêu), không phải đối thủ. So sánh có ý nghĩa là giữa các phương pháp DTDE và với tối ưu chính xác.
+
 **Quy ước.** Mọi số là đã đo. Mặc định: MPP-D 4×4, P = 1, H = 100, 16 seed, 20k episode, cấu hình chung (centering η = 1, α = 0.02, bước max(1/N, α)). "Cuối" là lần đánh giá cuối (32 episode mỗi seed); "5 cuối" là trung bình 5 lần đánh giá cuối. Hiệu ghép cặp ± sai số chuẩn ghép cặp in bằng `diagnostics/paired.py`. "Bộ seed 0" là bộ đã dùng để chỉnh phương pháp; "bộ seed 1" (`--seed 1`) chưa từng được dùng để chọn gì. Trích dẫn tài liệu từ trí nhớ.
 
 ---
@@ -96,11 +98,11 @@ Cả hai agent tính bảng U_i(a, x′) tại s từ W_i của mình.
 
 | run | bộ seed 0: cuối | AUC | bộ seed 1: cuối | 5 cuối | AUC |
 |---|---|---|---|---|---|
-| Friend-Q hành động thật | 33.29 ± 0.21 | 27.20 | 33.33 ± 0.29 | 33.32 ± 0.12 | 27.34 |
+| *tham chiếu ngoài DTDE:* Friend-Q (thấy hành động) | 33.29 ± 0.21 | 27.20 | 33.33 ± 0.29 | 33.32 ± 0.12 | 27.34 |
 | TFQ | 28.63 ± 0.55 | 20.86 | 27.81 ± 0.47 | 27.86 ± 0.37 | 20.98 |
 | TFQ + dự đoán theo thứ tự | 32.72 ± 0.25 | 24.78 | «T1F» | «T1L» | «T1A» |
 | **ATFQ** | 33.99 ± 0.21 | 32.09 | 33.70 ± 0.32 | 33.62 ± 0.12 | 32.00 |
-| **ATFQ + dự đoán theo thứ tự** | «H0F» | «H0A» | 33.43 ± 0.30 | 33.77 ± 0.10 | 31.88 |
+| **ATFQ + dự đoán theo thứ tự** | 33.73 ± 0.26 | 31.84 | 33.43 ± 0.30 | 33.77 ± 0.10 | 31.88 |
 | ATFQ-F (oracle kinematics) | 33.70 ± 0.26 | 33.54 | – | – | – |
 
 Hiệu ghép cặp:
@@ -108,8 +110,8 @@ Hiệu ghép cặp:
 | A − B | bộ 0: cuối | bộ 1: cuối | bộ 1: 5 cuối | bộ 1: AUC |
 |---|---|---|---|---|
 | ATFQ − Friend-Q | +0.70 ± 0.24 | +0.38 ± 0.30 | +0.30 ± 0.13 | **+4.67 ± 0.19** |
-| ATFQ − (ATFQ + dự đoán) | «H0D» | +0.28 ± 0.29 | −0.14 ± 0.11 | +0.12 ± 0.05 |
-| (ATFQ + dự đoán) − Friend-Q | «H0Q» | +0.10 ± 0.36 | +0.45 ± 0.16 | +4.55 ± 0.18 |
+| ATFQ − (ATFQ + dự đoán) | +0.26 ± 0.20 | +0.28 ± 0.29 | −0.14 ± 0.11 | +0.12 ± 0.05 |
+| (ATFQ + dự đoán) − Friend-Q | +0.44 ± 0.27 | +0.10 ± 0.36 | +0.45 ± 0.16 | +4.55 ± 0.18 |
 | ATFQ − TFQ | +5.36 (không ghép) | +5.89 ± 0.41 | +5.77 ± 0.34 | +11.02 ± 0.39 |
 
 - **Mức cuối: ATFQ ngang Friend-Q.** Hiệu 0.3–0.7, nằm trong khoảng 1–3 SE tuỳ thước đo; tôi không coi đó là kết quả. Lưới α của người phản biện (4 seed) cho cùng kết luận ở α ∈ {0.1, 0.02, 0.005}.
@@ -123,7 +125,7 @@ Hiệu ghép cặp:
 |---|---|---|---|---|
 | ATFQ-F, mỗi agent bỏ 50% cập nhật | 26.85 ± 0.53 | 30.43 ± 0.26 | **30.89 ± 0.33** | 33.67 |
 | TFQ (lệch tự nhiên) | 28.63 ± 0.55 | 32.61 ± 0.23 | **32.72 ± 0.25** | 32.88 |
-| ATFQ (giống nhau) | 33.99 ± 0.21 | 33.29 ± 0.28 | «H0F» | 33.79 |
+| ATFQ (giống nhau) | 33.99 ± 0.21 | 33.29 ± 0.28 | 33.73 ± 0.26 | 33.73 |
 
 Hiệu ghép cặp so với luật Friend: bỏ cập nhật **+4.05 ± 0.62**; TFQ **+4.09 ± 0.45**«T1D». So với KL của v2: +0.47 ± 0.41 và +0.11 ± 0.29 (không khác), nhưng luật mới không còn mất 0.70 khi bảng giống nhau.
 
@@ -137,22 +139,23 @@ Vẫn còn khoảng 2.8 điểm tới kế hoạch chung khi bảng bị ép l�
 |---|---|---|---|---|---|---|
 | *tối ưu chính xác* | 20.81 | | | 11.24 | | |
 | *kế hoạch bỏ qua slip (trần của ATFQ)* | 20.47 | | | 9.66 | | |
-| Friend-Q hành động thật | 19.82 ± 0.25 | 19.75 ± 0.10 | 15.52 | 9.95 ± 0.17 | 10.00 ± 0.12 | 6.01 |
+| *tham chiếu ngoài DTDE:* Friend-Q (thấy hành động) | 19.82 ± 0.25 | 19.75 ± 0.10 | 15.52 | 9.95 ± 0.17 | 10.00 ± 0.12 | 6.01 |
 | ATFQ v2 (`own=freq`) | 17.88 ± 0.28 | 17.48 ± 0.18 | 15.69 | – | – | – |
 | **ATFQ v3 (`own=mode`)** | 20.13 ± 0.22 | 20.17 ± 0.11 | 18.99 | 9.62 ± 0.25 | 9.58 ± 0.09 | 8.18 |
 | ATFQ `own=sym` | 19.65 ± 0.25 | 19.77 ± 0.11 | 17.59 | 9.72 ± 0.19 | 10.07 ± 0.11 | 8.07 |
 | ATFQ-F (oracle) | 20.07 ± 0.26 | 20.24 ± 0.07 | 20.10 | 9.33 ± 0.28 | 9.60 ± 0.12 | 9.53 |
-| ATFQ v3 + dự đoán theo thứ tự | «S1F» | «S1L» | «S1A» | – | – | – |
+| ATFQ v3 + dự đoán theo thứ tự | 20.26 ± 0.25 | 20.30 ± 0.11 | 18.86 | – | – | – |
 
 Hiệu ghép cặp (5 cuối / AUC):
 - slip 0.1: `mode` − `freq` = **+2.69 ± 0.18** / +3.30 ± 0.09. `mode` − Friend-Q = +0.42 ± 0.12 / **+3.47 ± 0.16**.
-- slip 0.2: `mode` − Friend-Q = **−0.42 ± 0.12** / +2.17 ± 0.11.«S1D»
+- slip 0.2: `mode` − Friend-Q = **−0.42 ± 0.12** / +2.17 ± 0.11.
+- slip 0.1: (`mode` + dự đoán) − `mode` = +0.13 ± 0.14 / −0.13 ± 0.05: luật dự đoán không đổi gì ở đây.
 
 Đọc bảng:
 - Sửa bất đối xứng là cần: +2.7 điểm ở slip 0.1.
 - ATFQ v3 đã chạm trần của nó (20.17 / 20.47; 9.58 / 9.66). Trần đó thấp hơn tối ưu, đúng như A3.
 - Friend-Q chậm hơn nhiều nhưng không có trần này. Ở slip 0.2 nó **đã vượt** ATFQ sau 30k episode (10.00 so với 9.58) và còn cách tối ưu 1.2.
-- Chạy 60k ở slip 0.2: Friend-Q «D2F» (5 cuối «D2L»), ATFQ v3 «D2M» (5 cuối «D2N»); hiệu ghép cặp 5 cuối «D2D».
+- Chạy 60k ở slip 0.2: Friend-Q 10.26 ± 0.20 (5 cuối 10.27 ± 0.08), ATFQ v3 9.73 ± 0.18 (5 cuối 9.49 ± 0.14); hiệu ghép cặp 5 cuối −0.78 ± 0.16 (ATFQ thấp hơn).
 - Kết luận trung thực: **nhiễu thực thi càng lớn thì ATFQ càng thua ở tiệm cận**; nó thắng ở ngân sách mẫu nhỏ. Lạc quan về đồng đội không phân biệt được "đồng đội chọn khác" với "đồng đội trượt".
 - Cột "kế hoạch chung" của các bộ học afterstate không là cận trên khi có slip (nó thực thi chỉ số dịch chuyển như hành động), nên tôi bỏ khỏi bảng này.
 
@@ -160,11 +163,13 @@ Hiệu ghép cặp (5 cuối / AUC):
 
 | run | cuối | 5 cuối | AUC |
 |---|---|---|---|
-| Friend-Q hành động thật | «C1F» | «C1L» | «C1A» |
-| ATFQ | «C2F» | «C2L» | «C2A» |
-| ATFQ + dự đoán theo thứ tự | «C3F» | «C3L» | «C3A» |
+| *tham chiếu ngoài DTDE:* Friend-Q (thấy hành động) | 33.36 ± 0.21 | 33.09 ± 0.11 | 26.82 |
+| ATFQ | 29.26 ± 0.27 | 29.04 ± 0.16 | 27.42 |
+| ATFQ + dự đoán theo thứ tự | 31.52 ± 0.33 | 31.48 ± 0.11 | 29.15 |
 
-«C_TEXT»
+- Khi (K) sai, ATFQ **mất rõ ở mức cuối**: 29.04 so với 33.09 của dòng tham chiếu thấy hành động (hiệu ghép cặp 5 cuối −4.05 ± 0.19). Lượt 10k của v2 che mất điều này vì khi đó chưa bên nào hội tụ.
+- Luật dự đoán theo thứ tự lấy lại một phần: +2.44 ± 0.19 (5 cuối), còn kém 1.61 ± 0.11. Ở đây hai bảng vẫn giống nhau từng bit, nên lợi ích này **không** đến từ cơ chế "bảng lệch" của §4.2. Tôi chưa có giải thích đã kiểm chứng; giả thuyết là giá trị bị lệch do (K) sai làm xuất hiện nhiều afterstate gần hoà, và agent sau dựa vào hành vi quan sát được nên tránh được các lựa chọn dựa trên giá trị lệch.
+- Kế hoạch chung của ATFQ ở đây (31.50) không là cận trên của thực thi phi tập trung (xem ghi chú ở §4.3).
 
 ### 4.5 Chi phí
 Thời gian cho 20k episode × 16 seed trên 4 lõi CPU (ba luồng chạy song song): ATFQ 400 s; ATFQ + dự đoán theo thứ tự 2135–2199 s; ATFQ + KL của v2 2214–2530 s; Friend-Q 246 s. Luật mới không cần chia đôi nhưng cài đặt hiện tại tính lại bảng U một lần nữa trong mỗi cập nhật để ghi trúng/trượt, nên vẫn chậm ≈ 5.5×. Có thể lưu x̂ từ lúc chọn hành động để bỏ phần này; chưa làm.
