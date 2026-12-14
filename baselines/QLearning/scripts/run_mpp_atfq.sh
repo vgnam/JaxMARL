@@ -12,7 +12,8 @@
 #   atfq_std_friend
 #   iql_std        IQL (iql_rnn.py), same observation, standard MPP: the reference
 #   i2q_std        I2Q (i2q_rnn.py), same observation, standard MPP
-# Every run uses one network per agent (PARAM_SHARING=False) and obs_type=state.
+# Every run uses one network per agent (PARAM_SHARING=False), obs_type=state and the same
+# gradient budget (32 steps of 8 episodes per update, LR 0.001).
 #
 # "Only if there is room": the queue starts a run only when some GPU has at least
 # MIN_FREE_MB (default 3000) MiB free, picks the freest one, and otherwise waits
@@ -79,14 +80,16 @@ run_one() {
     local common=(PARAM_SHARING=False SEED="$SEED" NUM_SEEDS="$NUM_SEEDS" alg.ENV_KWARGS.penalty="$PENALTY"
         alg.ENV_KWARGS.obs_type=state SAVE_PATH=models "${STEPS[@]}" "${WANDB[@]}")
     local atfq=(baselines/QLearning/atfq_ff.py +alg=atfq_ff_mpp)
+    # the references get ATFQ's gradient budget (atfq_ff_mpp.yaml), not ql_rnn_mpp's smaller one
+    local same_budget=(alg.BUFFER_BATCH_SIZE=8 alg.NUM_EPOCHS=32 alg.LR=0.001 alg.LR_LINEAR_DECAY=False)
     case $r in
         atfq_d)          alg=atfq_ff_ind;        env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True) ;;
         atfq_d_friend)   alg=atfq_ff_friend_ind; env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True alg.ACT_RULE=friend alg.ALG_NAME=atfq_ff_friend) ;;
         atfq_d_oracle)   alg=atfq_ff_oracle_ind; env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True alg.KINEMATICS=oracle alg.ALG_NAME=atfq_ff_oracle) ;;
         atfq_std)        alg=atfq_ff_ind;        env=ModifiedPredatorPrey;  args=("${atfq[@]}") ;;
         atfq_std_friend) alg=atfq_ff_friend_ind; env=ModifiedPredatorPrey;  args=("${atfq[@]}" alg.ACT_RULE=friend alg.ALG_NAME=atfq_ff_friend) ;;
-        iql_std)         alg=iql_rnn_ind;        env=ModifiedPredatorPrey;  args=(baselines/QLearning/iql_rnn.py +alg=ql_rnn_mpp) ;;
-        i2q_std)         alg=i2q_rnn_ind;        env=ModifiedPredatorPrey;  args=(baselines/QLearning/i2q_rnn.py +alg=i2q_rnn_mpp) ;;
+        iql_std)         alg=iql_rnn_ind;        env=ModifiedPredatorPrey;  args=(baselines/QLearning/iql_rnn.py +alg=ql_rnn_mpp "${same_budget[@]}") ;;
+        i2q_std)         alg=i2q_rnn_ind;        env=ModifiedPredatorPrey;  args=(baselines/QLearning/i2q_rnn.py +alg=i2q_rnn_mpp "${same_budget[@]}") ;;
         *) echo "unknown run $r"; return 1 ;;
     esac
     local ckpt=checkpoints/P$PENALTY
