@@ -3,9 +3,10 @@
 #
 #   baselines/QLearning/scripts/run_mpp_atfq.sh [run ...]
 #
-# Runs (default: atfq_d atfq_d_friend atfq_std iql_std), one after the other in a single
+# Runs (default: atfq_d indep_d atfq_std iql_std), one after the other in a single
 # background queue under flock, resumable like run_smax_resumable.sh:
 #   atfq_d         ATFQ, ordered action rule, MPP-D (afterstate assumption holds)
+#   indep_d        control: plain independent Q(o, a_i) with ATFQ's inputs, networks and budget, MPP-D
 #   atfq_d_friend  ATFQ, plain optimistic argmax, MPP-D
 #   atfq_d_oracle  ATFQ with the env's movement rule instead of the learned model (control), MPP-D
 #   atfq_std       ATFQ, ordered rule, standard MPP (assumption violated)
@@ -34,7 +35,7 @@ L=logs/mpp_atfq_P$PENALTY
 mkdir -p "$L" checkpoints
 
 runs=("$@")
-[ ${#runs[@]} -eq 0 ] && runs=(atfq_d atfq_d_friend atfq_std iql_std)
+[ ${#runs[@]} -eq 0 ] && runs=(atfq_d indep_d atfq_std iql_std)
 
 if [ "${MPP_WORKER:-0}" != 1 ]; then
     MPP_WORKER=1 nohup flock -n "$L/queue.lock" "$0" "${runs[@]}" >> "$L/queue.log" 2>&1 &
@@ -84,6 +85,7 @@ run_one() {
     local same_budget=(alg.BUFFER_BATCH_SIZE=8 alg.NUM_EPOCHS=32 alg.LR=0.001 alg.LR_LINEAR_DECAY=False)
     case $r in
         atfq_d)          alg=atfq_ff_ind;        env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True) ;;
+        indep_d)         alg=atfq_ff_indepq_ind; env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True alg.ABLATION_IQL=True alg.ALG_NAME=atfq_ff_indepq) ;;
         atfq_d_friend)   alg=atfq_ff_friend_ind; env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True alg.ACT_RULE=friend alg.ALG_NAME=atfq_ff_friend) ;;
         atfq_d_oracle)   alg=atfq_ff_oracle_ind; env=ModifiedPredatorPreyD; args=("${atfq[@]}" alg.MPP_D=True alg.KINEMATICS=oracle alg.ALG_NAME=atfq_ff_oracle) ;;
         atfq_std)        alg=atfq_ff_ind;        env=ModifiedPredatorPrey;  args=("${atfq[@]}") ;;
