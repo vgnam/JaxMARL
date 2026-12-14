@@ -259,6 +259,7 @@ DEFAULTS = dict(
     drop=0.0,  # each agent skips a value update with this probability (makes the two tables differ)
     mate="max",  # afterstate learners: "max" over the teammate's effect (Friend) or "mean" under its observed frequencies (JAL)
     center=0.0,  # reward centering rate (0 = off): rbar += center * alpha * TD error
+    prior=0.0,  # ordered response: pseudo-count on the follower's own prediction of the leader (0 = history only)
     gamma=0.99,
     alpha=0.1,
     beta=0.01,
@@ -437,6 +438,21 @@ class Algo:
             own = vals.max(-1)
             lead = jnp.argmax(own >= own.max() - hp["eta"])
             b = st["B"][s]
+            if hp["prior"] > 0:
+                # The follower first predicts the leader from its OWN table: the effect the leader
+                # would produce if it held the same values. Observed effects (b) only correct that
+                # prediction. Ties are broken by the smallest effect index on both sides, so the
+                # leader picks, among its best actions, the one with the smallest own displacement.
+                col = vals.max(0)  # best value reachable for each leader effect
+                xhat = jnp.argmax(col >= col.max() - hp["eta"])
+                b = b + hp["prior"] * (jnp.arange(NA) == xhat) * (col.max() > -jnp.inf)
+                if self.kind == "after":
+                    if hp["feas"] == "known":
+                        dmode = jnp.where(self.fe[s, i], self.dk[s, i], 0).max(-1)
+                    else:
+                        dmode = jnp.argmax(st["D"][s].sum(1), -1)  # most frequent own displacement per action
+                    cand = own >= own.max() - hp["eta"]
+                    lead = jnp.argmin(jnp.where(cand, dmode * NA + jnp.arange(NA), BIG))
             if hp["follow"] == "mode":
                 resp = vals[:, jnp.argmax(b)]
                 ans = jnp.where((b.sum() > 0) & (resp.max() > -jnp.inf), jnp.argmax(resp), lead)

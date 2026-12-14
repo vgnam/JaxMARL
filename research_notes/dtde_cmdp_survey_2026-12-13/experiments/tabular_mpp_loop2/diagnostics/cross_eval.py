@@ -39,7 +39,10 @@ def ret(table, key):
     return jax.lax.scan(step, (world.reset(k0), key, 0.0), None, length=world.H)[0][2]
 
 rules = [dict(), dict(follow="mode"), dict(follow="kl", kappa=0.3), dict(follow="kl", kappa=0.69),
-         dict(follow="kl", kappa=1.6), dict(follow="kl", kappa=3.0)]
+         dict(follow="kl", kappa=1.6), dict(follow="kl", kappa=3.0),
+         dict(follow="mode", prior=1.0), dict(follow="mode", prior=2.0), dict(follow="mode", prior=5.0),
+         dict(follow="kl", kappa=1.6, prior=1.0), dict(follow="kl", kappa=1.6, prior=2.0),
+         dict(follow="kl", kappa=0.3, prior=2.0)]
 keys = jax.random.split(jax.random.PRNGKey(7), NTEST)
 ref = None
 for o in rules:
@@ -49,4 +52,4 @@ for o in rules:
     tabs = np.asarray(tabs)
     if ref is None: ref = tabs
     ch = (tabs[:, :, 1] != ref[:, :, 1])[:, np.asarray(valid)].mean()
-    print(f"  execute with {str(o):34s} return {np.asarray(R).mean():6.2f} ± {np.asarray(R).std() / np.sqrt(SEEDS):.2f}   follower action differs from Friend in {100 * ch:4.1f}% of states")
+    print(f"  execute with {str(o):48s} return {np.asarray(R).mean():6.2f} ± {np.asarray(R).std() / np.sqrt(SEEDS):.2f}   follower action differs from Friend in {100 * ch:4.1f}% of states")
