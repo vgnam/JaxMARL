@@ -422,7 +422,10 @@ class Algo:
             else:
                 ok = self._ok(st["N"][s], mm, s, i)
                 vals = jnp.where(ok, st["Q"][s], -jnp.inf)
-            lead = jnp.argmax(vals.max(-1))
+            # leader: first own action within eta of its best (eta = 0 is the plain argmax). The
+            # threshold is private to the leader; nobody else has to agree on it.
+            own = vals.max(-1)
+            lead = jnp.argmax(own >= own.max() - hp["eta"])
             b = st["B"][s]
             if hp["follow"] == "mode":
                 resp = vals[:, jnp.argmax(b)]
