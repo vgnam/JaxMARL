@@ -24,6 +24,10 @@ communication; exploration is the same epsilon-greedy schedule for all):
                  teammate's action like TFQ but values my action by the
                  expectation over the teammate's empirical frequencies
                  (control: seeing the action is not what helps).
+* ``friendq``    Friend-Q (Littman 2001) on the observed teammate action: TFQ
+                 without the count gate (max over every joint pair). In a
+                 matrix game the effect map is one-to-one, so it differs from
+                 TFQ only through the gate.
 * ``tfq``        TFQ (research_notes/dtde_cmdp_survey_2026-12-13/loop/teb_q_v4.md):
                  ``Q(s, a_i, x')`` with ``x'`` the teammate's effect, here the
                  teammate's action seen after the step (in a matrix game the
@@ -369,12 +373,13 @@ FAMILIES = {
         "bql_l0.1": dict(lam=0.1),
         "bql_max": dict(lam=0.0, bql_alpha=1.0, alpha_e=0.02),  # Q = max(Q, Qe)
     },
+    "friendq": {"friendq": dict(n_min=0)},  # Friend-Q (Littman 2001): TFQ without the count gate
     "tfq": {
         "tfq": dict(eta=0.0),  # plain argmax
         "tfq_lex": dict(eta=0.5),  # configuration convention
     },
 }
-ALGOS = {v: (f, o) for f, vs in FAMILIES.items() for v, o in vs.items()}
+ALGOS = {v: ("tfq" if f == "friendq" else f, o) for f, vs in FAMILIES.items() for v, o in vs.items()}
 FAMILY_OF = {v: f for f, vs in FAMILIES.items() for v in vs}
 
 
