@@ -144,6 +144,9 @@ def make_train(config, env):
     trust_lr = float(config.get("TRUST_LR", 0.001))
     fixed_trust = config.get("TRUST_FIXED", None)
     center_lr = float(config.get("CENTER_LR", 0.01))
+    # control: plain independent Q-learning Q_i(o, a_i) with the same inputs, networks, budget
+    # and centering (no afterstate, no optimism about the teammate)
+    plain = bool(config.get("ABLATION_IQL", False))
     assert kin in ("model", "oracle") and rule in ("friend", "ordered")
 
     eps_scheduler = optax.linear_schedule(
@@ -152,7 +155,7 @@ def make_train(config, env):
         transition_steps=schedules.eps_decay_updates(config),
     )
 
-    w_net = MLP(out_dim=1, hidden_dim=config["HIDDEN_SIZE"], n_layers=int(config.get("N_LAYERS", 2)))
+    w_net = MLP(out_dim=A if plain else 1, hidden_dim=config["HIDDEN_SIZE"], n_layers=int(config.get("N_LAYERS", 2)))
     m_net = MLP(out_dim=A * A * A, hidden_dim=config["HIDDEN_SIZE"], n_layers=int(config.get("N_LAYERS", 2)))
     rel = str(config.get("ENCODING", "abs+rel")) == "abs+rel"
     enc_dim = E * 2 * m + (N * 2 * (2 * m - 1) if rel else 0)
@@ -213,6 +216,8 @@ def make_train(config, env):
     def act_values(params, pos, i, trust):
         """Value of each own action under the action rule, the predicted effect of the
         teammate, and diagnostics."""
+        if plain:
+            return w_net.apply(params["w"], enc(pos)), jnp.zeros((), jnp.int32), jnp.zeros((), jnp.int32)
         zc, ok, px = candidates(params["m"], pos, i)
         U = cand_values(params["w"], zc)
         Um = jnp.where(ok, U, -jnp.inf)
@@ -304,17 +309,25 @@ def make_train(config, env):
             pos, pos_next = batch.pos, batch.pos_next
             valid = batch.valid.astype(jnp.float32)
             n_valid = jnp.maximum(valid.sum(), 1.0)
-            w = w_net.apply(params["w"], enc(afterstate(pos, pos_next))).squeeze(-1)
-
+            a_i = jnp.take(batch.actions, i, axis=-1)
             m_sg = jax.lax.stop_gradient(params["m"])
             w_sg = jax.lax.stop_gradient(params["w"])
+            if plain:
+                q = w_net.apply(params["w"], enc(pos))
+                w = jnp.take_along_axis(q, a_i[..., None], axis=-1).squeeze(-1)
+                best = jnp.argmax(w_net.apply(w_sg, enc(pos_next)), axis=-1)
+                v_next = jnp.take_along_axis(
+                    w_net.apply(target_params["w"], enc(pos_next)), best[..., None], axis=-1
+                ).squeeze(-1)
+            else:
+                w = w_net.apply(params["w"], enc(afterstate(pos, pos_next))).squeeze(-1)
 
-            def next_value(p):
-                zc, ok, _ = candidates(m_sg, p, i)
-                on = jnp.where(ok, cand_values(w_sg, zc), -jnp.inf).reshape(-1)
-                return cand_values(target_params["w"], zc).reshape(-1)[jnp.argmax(on)]
+                def next_value(p):
+                    zc, ok, _ = candidates(m_sg, p, i)
+                    on = jnp.where(ok, cand_values(w_sg, zc), -jnp.inf).reshape(-1)
+                    return cand_values(target_params["w"], zc).reshape(-1)[jnp.argmax(on)]
 
-            v_next = jax.vmap(jax.vmap(next_value))(pos_next)
+                v_next = jax.vmap(jax.vmap(next_value))(pos_next)
             # reward centering (Naik et al. 2024): the agent subtracts its own estimate of the
             # reward rate, which removes the common offset r / (1 - gamma) the values would
             # otherwise have to climb to through the target network
@@ -326,7 +339,6 @@ def make_train(config, env):
             d_own = displacement(pos_next[..., i, :] - pos[..., i, :])
             d_mate = displacement(pos_next[..., j, :] - pos[..., j, :])
             logits = m_net.apply(params["m"], enc(pos)).reshape(pos.shape[:-2] + (A, A * A))
-            a_i = jnp.take(batch.actions, i, axis=-1)
             logits = jnp.take_along_axis(logits, a_i[..., None, None], axis=-2).squeeze(-2)
             logp = jax.nn.log_softmax(logits, axis=-1)
             label = d_own * A + d_mate

@@ -39,6 +39,7 @@
 "ACT_RULE": "ordered" # "friend" (plain optimistic argmax) or "ordered" (agent 1 answers agent 0)
 "TRUST_LR": 0.001 # step of the running hit rate of the follower's prediction
 "TRUST_FIXED": null # a number in [0, 1] fixes the trust instead of learning it (1 = friend rule)
+"ABLATION_IQL": False # True: plain independent Q(o, a_i) with the same inputs, networks and budget (control)
 "MPP_D": False # True: a predator's move into the prey's current cell is blocked (afterstate assumption holds)
 
 "ENV_NAME": "ModifiedPredatorPrey"
