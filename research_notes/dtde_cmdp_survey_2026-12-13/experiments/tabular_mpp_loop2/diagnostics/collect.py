@@ -2,7 +2,7 @@
 import glob, json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-for path in sorted(glob.glob(os.path.join(ROOT, "tabular_mpp_loop2*", "*", "results.json"))):
+for path in sorted(glob.glob(os.path.join(ROOT, "tabular_mpp_loop[23]*", "*", "results.json"))):
     d = json.load(open(path))
     opt = d["optimum"]
     ep = d["args"]["episodes"]

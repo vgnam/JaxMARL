@@ -484,12 +484,15 @@ class Algo:
                     bt = (b + 0.2) / (b + 0.2).sum()
                     kappa = -jnp.log(jnp.maximum(1.0 - bt[xhat], 1e-6))
                 if self.kind == "after":
+                    # own displacement of every (own action, teammate effect) cell; the leader takes
+                    # the action that can realise the smallest own displacement among its best cells
+                    # (the same set of effects the follower ranks, when the two tables are equal)
                     if hp["feas"] == "known":
-                        dmode = jnp.where(self.fe[s, i], self.dk[s, i], 0).max(-1)
+                        dcell = self.dk[s, i]
                     else:
-                        dmode = jnp.argmax(st["D"][s].sum(1), -1)  # most frequent own displacement per action
-                    cand = own >= own.max() - hp["eta"]
-                    lead = jnp.argmin(jnp.where(cand, dmode * NA + jnp.arange(NA), BIG))
+                        dcell = jnp.argmax(st["D"][s], -1)
+                    cand = vals >= vals.max() - hp["eta"]
+                    lead = jnp.argmin(jnp.where(cand, dcell * NA + jnp.arange(NA)[:, None], BIG)) // NA
             if hp["follow"] == "hit":
                 # Trust the own-table prediction as far as it has been right at s (rho), and the
                 # observed history for the rest: p = rho * [x = xhat] + (1 - rho) * b_hist.
