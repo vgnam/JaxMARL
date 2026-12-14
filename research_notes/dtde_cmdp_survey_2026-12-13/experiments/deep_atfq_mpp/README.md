@@ -39,8 +39,9 @@ over 3 seeds):
 
 ## What the runs show
 
-1. ATFQ reaches about 20.5, 80% of the optimum, in 4000 episodes. It is still rising slowly at
-   the end of the short budget; the full budget has not been run.
+1. ATFQ reaches about 20.5, 80% of the optimum, in 4000 episodes. The seed-averaged
+   curve is nearly flat over the last 140k steps (20.1 to 21.0), so the short budget does not
+   show whether longer training closes the gap to 25.7; the full budget has not been run.
 2. Independent Q with exactly the same inputs, networks, budget and centering
    (`alg.ABLATION_IQL=True`) stays near -1.4: it learns to keep away from the prey, the known
    failure under a sole-hunt penalty. So the gap to IQL is not an effect of the input encoding.
