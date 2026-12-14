@@ -259,6 +259,7 @@ DEFAULTS = dict(
     drop=0.0,  # each agent skips a value update with this probability (makes the two tables differ)
     mate="max",  # afterstate learners: "max" over the teammate's effect (Friend) or "mean" under its observed frequencies (JAL)
     center=0.0,  # reward centering rate (0 = off): rbar += center * alpha * TD error
+    kauto=False,  # ordered response: KL radius from the prediction's hit rate at s instead of a fixed kappa
     prior=0.0,  # ordered response: pseudo-count on the follower's own prediction of the leader (0 = history only)
     gamma=0.99,
     alpha=0.1,
@@ -438,6 +439,7 @@ class Algo:
             own = vals.max(-1)
             lead = jnp.argmax(own >= own.max() - hp["eta"])
             b = st["B"][s]
+            kappa = hp["kappa"]
             if hp["prior"] > 0:
                 # The follower first predicts the leader from its OWN table: the effect the leader
                 # would produce if it held the same values. Observed effects (b) only correct that
@@ -446,6 +448,12 @@ class Algo:
                 col = vals.max(0)  # best value reachable for each leader effect
                 xhat = jnp.argmax(col >= col.max() - hp["eta"])
                 b = b + hp["prior"] * (jnp.arange(NA) == xhat) * (col.max() > -jnp.inf)
+                if hp["kauto"]:
+                    # radius from how well the prediction has held at s: an effect keeps the
+                    # follower's full hope only if it is at least as frequent as the prediction's
+                    # misses. Prediction always right -> Friend; often wrong -> follow the history.
+                    bt = (b + 0.2) / (b + 0.2).sum()
+                    kappa = -jnp.log(jnp.maximum(1.0 - bt[xhat], 1e-6))
                 if self.kind == "after":
                     if hp["feas"] == "known":
                         dmode = jnp.where(self.fe[s, i], self.dk[s, i], 0).max(-1)
@@ -458,7 +466,7 @@ class Algo:
                 ans = jnp.where((b.sum() > 0) & (resp.max() > -jnp.inf), jnp.argmax(resp), lead)
             else:  # "kl": best expectation within kappa nats of the predicted distribution
                 logw = jnp.log(b + 0.2)[None, :] + jnp.where(ok, 0.0, -jnp.inf)
-                v = jax.vmap(_kl_optimistic, (0, 0, None))(logw, jnp.where(ok, vals, 0.0), hp["kappa"])
+                v = jax.vmap(_kl_optimistic, (0, 0, None))(logw, jnp.where(ok, vals, 0.0), kappa)
                 ans = jnp.argmax(jnp.where(ok.any(-1), v, -jnp.inf))
             return jnp.where(i == 0, lead, ans)
         if self.kind == "after":
