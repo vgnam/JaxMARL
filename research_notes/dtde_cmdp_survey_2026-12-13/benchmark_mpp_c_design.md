@@ -72,7 +72,7 @@ open (chuẩn QTRAN/DAC)   door                     ring
 
 - **`reward_shift = c`:** cộng hằng số c vào reward mỗi bước. Episode có độ dài cố định, nên chính sách tối ưu **không đổi**; chỉ có mọi giá trị dời đi c/(1−γ).
 - Với c = −1, mọi giá trị thật đều âm, còn cặp không khả thi giữ nguyên giá trị khởi tạo 0, tức là cao hơn mọi giá trị thật.
-- Phép thử: một phương pháp đúng phải **bất biến** với c. TFQ có gate nên bất biến theo cấu trúc. Friend-Q suy ra thì không.
+- Phép thử: một phương pháp đúng phải **bất biến** với c. ~~TFQ có gate nên bất biến theo cấu trúc. Friend-Q suy ra thì không.~~ **Dự đoán này sai, xem §9:** mọi phương pháp, kể cả IQL, đều sập khi c = −1.
 - `q_init` là cùng phép thử nhìn từ phía khởi tạo (dùng cho ablation).
 
 Núm này trong dạng bảng đóng vai thay thế cho **sai số ngoại suy** của mạng neural: với xấp xỉ hàm, giá trị tại cặp chưa từng thấy là tuỳ ý và không điều khiển được bằng khởi tạo.
@@ -141,13 +141,27 @@ Hai điểm cần nói thẳng:
 - **"Quy ước từ điển đã có từ Boutilier (1996)."** Đúng (theo trí nhớ, chưa kiểm tra lại). Quy ước không nên được trình bày như đóng góp mới.
 - **"Friend-Q hành động thật vẫn tốt hơn."** Đúng khi thấy được hành động, và đúng hơn TFQ khi có trượt. TFQ dành cho setting không thấy hành động.
 
-## 9. Kết quả thử (K3 trên MPP-D 4×4, P = 1.0)
+## 9. Kết quả thử (K3 trên MPP-D 4×4, P = 1.0): dự đoán ở §5 sai
 
-*Đang chạy; sẽ điền khi xong.*
+16 seed, 20k episode, γ = 0.99, α = 0.1, return đã trừ phần dịch. Tối ưu 34.22.
+
+| | shift 0 | shift −1 |
+|---|---|---|
+| TFQ (count gate) | 28.76 | −29.94 |
+| Friend-Q hành động thật | 28.72 | −26.25 |
+| Friend-Q suy ra | 28.17 | −26.93 |
+| Friend-Q suy ra + mặt nạ tường | – | −30.66 |
+| Friend-Q suy ra + khởi tạo −300 | – | −7.37 |
+| hysteretic β = 0.01 | 25.33 | −22.79 |
+| IQL | 7.47 | −26.15 |
+
+- **K3 không tách được họ Friend.** IQL và hysteretic không có cặp không khả thi nào mà vẫn sập. Hàng K3 trong bảng §5 sai ở mọi cột.
+- **Nguyên nhân thật (đo ở vòng lặp 2, `loop2/atfq_v1.md` mục O3):** với γ = 0.99, mức giá trị là r̄/(1−γ), lớn gấp khoảng 80 lần chênh lệch giữa các lựa chọn (33.55 so với 0.41 khi shift = 0). Bảng khởi tạo 0 cần khoảng 1/(α(1−γ)) = 1000 lần thăm mỗi ô để leo tới mức đó; trong lúc leo, greedy chọn theo số lần thăm. Dịch reward chỉ đổi dấu và độ lớn của hiện tượng này.
+- **Hệ quả cho benchmark:** K3 nên bỏ khỏi danh sách núm tách biệt. Thay vào đó, mọi phương pháp cần reward centering (hoặc γ nhỏ hơn) để phép so không bị hiện tượng này chi phối. Các số ở cột "shift 0" cũng chịu ảnh hưởng và cần chạy lại có centering.
 
 ## 10. Thứ tự triển khai đề xuất
 
-1. K3 trên MPP-D hiện có (đang thử).
+1. ~~K3 trên MPP-D hiện có.~~ Đã thử, bị bác (§9).
 2. Chẩn đoán vì sao quy ước làm kết quả tệ đi (đang chạy với η = 0 và η = 0.005).
 3. K1: thêm bản đồ có tường vào `World` và VI; chạy lại thang baseline.
 4. K4: thêm slip; so với chặn Định lý 4(iv).
