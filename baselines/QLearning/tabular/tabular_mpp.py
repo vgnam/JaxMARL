@@ -61,7 +61,8 @@ BIG = 1 << 30
 
 # ---------------------------------------------------------------- the world
 class World:
-    def __init__(self, map_size=4, penalty=1.0, episode_limit=100, dynamics="D", reward_shift=0.0):
+    def __init__(self, map_size=4, penalty=1.0, episode_limit=100, dynamics="D", reward_shift=0.0, slip=0.0):
+        self.slip = float(slip)  # each predator's move is replaced by STAY with this probability
         # constant added to every step's reward: leaves the optimal policy
         # unchanged (no termination) but moves all values relative to the
         # initial Q of pairs that can never be visited
@@ -100,8 +101,9 @@ class World:
 
     def step(self, key, pos, pred_acts):
         env = self.env
-        k_prey, k_resp = jax.random.split(key)
+        k_prey, k_resp, k_slip = jax.random.split(key, 3)
         prey_act = jax.random.randint(k_prey, (1,), 0, NA)
+        pred_acts = jnp.where(jax.random.uniform(k_slip, (2,)) < self.slip, STAY, pred_acts)
         acts = jnp.concatenate([pred_acts.astype(jnp.int32), prey_act])
         acts = self.mask_d(pos, acts)
         new = env._move_all(pos, acts)
@@ -252,6 +254,10 @@ class World:
 
 # ------------------------------------------------------------- algorithms
 DEFAULTS = dict(
+    beta_w=1.0,  # afterstate learners: step multiplier for negative TD errors (<1 = optimism over outcomes too)
+    follow="none",  # afterstate learners: agent 1 answers agent 0's predicted effect ("mode" or "kl"); agent 0 stays optimistic
+    drop=0.0,  # each agent skips a value update with this probability (makes the two tables differ)
+    mate="max",  # afterstate learners: "max" over the teammate's effect (Friend) or "mean" under its observed frequencies (JAL)
     center=0.0,  # reward centering rate (0 = off): rbar += center * alpha * TD error
     gamma=0.99,
     alpha=0.1,
@@ -340,13 +346,15 @@ class Algo:
             return dict(
                 W=jnp.full((S,), q0),  # afterstate values
                 Nw=jnp.zeros((S,), jnp.int32),
+                B=jnp.zeros((S, NA)),  # recency-weighted counts of the teammate's effect at s
                 N=jnp.zeros((S, NA, NA), jnp.int32),  # which (a, x') pairs were seen at s (gate)
                 D=jnp.zeros((S, NA, NA), jnp.int32),  # own displacement seen for (s, a, x')
             )
         if self.kind in ("joint", "jal"):
             st = dict(Q=jnp.full((S, NA, NA), q0), N=jnp.zeros((S, NA, NA), jnp.int32))
-            if self.hp["kappa"] is not None:
-                st["B"] = jnp.ones((S, NA))  # recency-weighted counts of the teammate's effect at s
+            if self.hp["kappa"] is not None or self.hp["follow"] != "none":
+                # recency-weighted counts of the teammate's effect at s
+                st["B"] = jnp.ones((S, NA)) * (self.hp["follow"] == "none")
             return st
         st = dict(Q=jnp.full((S, NA), q0))
         if self.kind == "lenient":
@@ -361,6 +369,8 @@ class Algo:
         ok = N >= self.hp["n_min"]
         if self.hp["mask"] == "marginal":
             ok = ok & mm[None, :]
+        if self.kind == "after":  # no pair known at s: handled by the callers (same rule for both agents)
+            return ok
         return jnp.where(ok.any(), ok, True)
 
     def action_values(self, st, s, mm, backup=False, i=0):
@@ -368,17 +378,26 @@ class Algo:
         effect (Friend-Q / TFQ), or the best expectation within kappa nats of the belief."""
         ok = self._ok(st["N"][s], mm, s, i)
         Q = st["Q"][s]
-        if self.hp["kappa"] is None or (backup and not self.hp["kappa_backup"]):
+        if self.hp["kappa"] is None or self.hp["follow"] != "none" or (backup and not self.hp["kappa_backup"]):
             return jnp.where(ok, Q, -jnp.inf).max(-1)
         logw = jnp.log(st["B"][s])[None, :] + jnp.where(ok, 0.0, -jnp.inf)  # (own, x)
         return jax.vmap(_kl_optimistic, (0, 0, None))(logw, Q, self.hp["kappa"])
 
     def after_values(self, st, s, i, mm):
         """(NA,) max over the teammate's effect of the value of the resulting afterstate."""
+        vals, _, ok = self.after_table(st, s, i, mm)
+        if self.hp["mate"] == "mean":  # control: expectation under the teammate's observed effects at s
+            w = jnp.where(ok, st["N"][s].sum(0)[None, :] + 1e-3, 0.0)
+            return jnp.sum(w * jnp.where(ok, vals, 0.0), -1) / jnp.maximum(w.sum(-1), 1e-9) + jnp.where(ok.any(-1), 0.0, -jnp.inf)
+        return vals.max(-1)
+
+    def after_table(self, st, s, i, mm):
+        """(NA, NA) afterstate value of each (own action, teammate effect), -inf where the pair
+        is not in the feasible set; the afterstate indices; the feasibility mask."""
         ok = self._ok(st["N"][s], mm, s, i)
         D = self.dk[s, i] if self.hp["feas"] == "known" else st["D"][s]
         z = self.zt[s, i, D, jnp.arange(NA)[None, :]]  # (own action, x) -> afterstate
-        return jnp.where(ok, st["W"][z], -jnp.inf).max(-1)
+        return jnp.where(ok, st["W"][z], -jnp.inf), z, ok
 
     def value(self, st, s, mm, i=0):
         """max_a' bootstrap value at s (mm: (NA,) marginal mask of the teammate's displacements)."""
@@ -395,8 +414,32 @@ class Algo:
         hp = self.hp
         if self.kind == "jal":
             return jnp.argmax(_jal(st["Q"][s], st["N"][s]))
+        if self.kind in ("after", "joint") and hp["follow"] != "none":
+            # ordered response: the agent with the smaller index leads with the plain optimistic
+            # argmax; the other one answers the effect it predicts for the leader at s
+            if self.kind == "after":
+                vals, _, ok = self.after_table(st, s, i, mm)  # (own action, leader effect)
+            else:
+                ok = self._ok(st["N"][s], mm, s, i)
+                vals = jnp.where(ok, st["Q"][s], -jnp.inf)
+            lead = jnp.argmax(vals.max(-1))
+            b = st["B"][s]
+            if hp["follow"] == "mode":
+                resp = vals[:, jnp.argmax(b)]
+                ans = jnp.where((b.sum() > 0) & (resp.max() > -jnp.inf), jnp.argmax(resp), lead)
+            else:  # "kl": best expectation within kappa nats of the predicted distribution
+                logw = jnp.log(b + 0.2)[None, :] + jnp.where(ok, 0.0, -jnp.inf)
+                v = jax.vmap(_kl_optimistic, (0, 0, None))(logw, jnp.where(ok, vals, 0.0), hp["kappa"])
+                ans = jnp.argmax(jnp.where(ok.any(-1), v, -jnp.inf))
+            return jnp.where(i == 0, lead, ans)
         if self.kind == "after":
-            return jnp.argmax(self.after_values(st, s, i, mm))
+            if not hp["lex"]:
+                return jnp.argmax(self.after_values(st, s, i, mm))
+            # convention: among afterstates within eta of the best, aim at the one with the
+            # smallest index (an afterstate index is the same number for both agents)
+            vals, z, _ = self.after_table(st, s, i, mm)
+            cand = vals >= vals.max() - hp["eta"]
+            return jnp.argmin(jnp.where(cand, z, BIG).reshape(-1)) // NA
         if self.kind != "joint":
             return jnp.argmax(st["Q"][s])
         if not hp["lex"]:
@@ -422,25 +465,32 @@ class Algo:
             D = st["D"].at[s, a, x].set(dself)
             z = self.zt[s, i, dself, x]
             Nw = st["Nw"].at[z].add(1)
-            st = dict(st, N=N, D=D, Nw=Nw)
-            y = r + g * self.value(st, s2, mm2, i)
+            B = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
+            st = dict(st, N=N, D=D, Nw=Nw, B=B)
+            W = st["W"]
+            v2 = self.value(st, s2, mm2, i)
+            # nothing known at s2 yet: bootstrap from this afterstate's own value. The rule
+            # uses no geometry and is the same for both agents, so their tables stay equal.
+            y = r + g * jnp.where(v2 > -jnp.inf, v2, W[z])
             lr = hp["alpha"]
             if hp["step"] == "initfree":
                 lr = jnp.maximum(1.0 / Nw[z], lr)
-            W = st["W"]
+            lr = jnp.where(y < W[z], hp["beta_w"] * lr, lr)
+            lr = jnp.where(jax.random.uniform(key) < hp["drop"], 0.0, lr)
             return dict(st, W=W.at[z].add(lr * (y - W[z]))), y - W[z]
         if self.kind in ("joint", "jal"):
             # count first, then read the counts: reading N before writing it
             # makes XLA copy the whole table every step (15x slower)
             N = st["N"].at[s, a, x].add(1)
             st = dict(st, N=N)
-            if self.kind == "joint" and hp["kappa"] is not None:
+            if self.kind == "joint" and (hp["kappa"] is not None or hp["follow"] != "none"):
                 st["B"] = st["B"].at[s].multiply(1.0 - hp["lam_b"]).at[s, x].add(1.0)
             y = r + g * self.value(st, s2, mm2, i)
             Q = st["Q"]
             lr = hp["alpha"]
             if hp["step"] == "initfree":
                 lr = jnp.maximum(1.0 / N[s, a, x], lr)
+            lr = jnp.where(jax.random.uniform(key) < hp["drop"], 0.0, lr)
             return dict(st, Q=Q.at[s, a, x].add(lr * (y - Q[s, a, x]))), y - Q[s, a, x]
         y = r + g * self.value(st, s2, mm2)
         Q = st["Q"]
@@ -585,6 +635,7 @@ def main():
     ap.add_argument("--episode_limit", type=int, default=100)
     ap.add_argument("--dynamics", default="D", choices=["D", "std"])
     ap.add_argument("--reward_shift", type=float, default=0.0, help="constant added to every step's reward")
+    ap.add_argument("--slip", type=float, default=0.0, help="probability that a predator's move is replaced by STAY")
     ap.add_argument("--hp", default="", help="overrides for every selected algorithm, e.g. center=1.0,alpha=0.02")
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--episodes", type=int, default=5000)
@@ -598,10 +649,12 @@ def main():
     ap.add_argument("--resume", action="store_true", help="keep algorithms already in results.json")
     args = ap.parse_args()
 
-    world = World(args.map_size, args.penalty, args.episode_limit, args.dynamics, args.reward_shift)
+    world = World(args.map_size, args.penalty, args.episode_limit, args.dynamics, args.reward_shift, args.slip)
     tag = f"mpp{args.dynamics}_m{args.map_size}_P{args.penalty}_H{args.episode_limit}"
     if args.reward_shift:
         tag += f"_shift{args.reward_shift}"
+    if args.slip:
+        tag += f"_slip{args.slip}"
     out = Path(args.out) / tag
     out.mkdir(parents=True, exist_ok=True)
 
@@ -612,7 +665,7 @@ def main():
     fe, dk = (jnp.asarray(t) for t in world.kinematics_tables(conf))
     # returns are reported WITHOUT the shift (it adds H * shift to every return and
     # does not change the optimal policy), so numbers are comparable across shifts
-    opt = world.optimum(conf) if args.dynamics == "D" else float("nan")
+    opt = world.optimum(conf) if args.dynamics == "D" and not args.slip else float("nan")
     print(f"{tag}: team optimum (finite-horizon VI) = {opt:.3f}", flush=True)
 
     asel = list(ALGOS) if args.algos == "all" else args.algos.split(",")
@@ -622,7 +675,8 @@ def main():
     extra = {}
     for kv in filter(None, args.hp.split(",")):
         k, v = kv.split("=")
-        extra[k] = type(DEFAULTS[k])(v) if isinstance(DEFAULTS[k], (int, float)) else v
+        d = DEFAULTS[k]
+        extra[k] = (v == "True") if isinstance(d, bool) else type(d)(v) if isinstance(d, (int, float)) else v
     tag = "@" + args.hp if args.hp else ""
     for base in asel:
         name = base + tag

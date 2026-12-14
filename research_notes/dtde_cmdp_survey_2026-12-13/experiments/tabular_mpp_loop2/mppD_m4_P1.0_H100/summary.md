@@ -1,0 +1,17 @@
+# @center=1.0,alpha=0.02,step=initfree
+
+Team optimum (finite-horizon value iteration, uniform start): 34.22
+Args: {'map_size': 4, 'penalty': 1.0, 'episode_limit': 100, 'dynamics': 'D', 'reward_shift': 0.0, 'hp': 'center=1.0,alpha=0.02,step=initfree', 'seeds': 16, 'episodes': 20000, 'eps_start': 1.0, 'eps_finish': 0.05, 'eps_frac': 0.5, 'evals': 40, 'test': 32, 'algos': 'tfq,friendq,iql,hyst_b0.01', 'out': 'research_notes/dtde_cmdp_survey_2026-12-13/experiments/tabular_mpp_loop2', 'resume': True}
+
+| algo | final return (greedy) | % of optimum | AUC (mean over evals) | captures | sole hunts |
+|---|---|---|---|---|---|
+| tfq | 28.76 ± 0.25 | 84% | 26.11 | 34.0 | 5.2 |
+| atfq_F | 22.42 ± 0.26 | 66% | 23.15 | 26.0 | 3.5 |
+| atfq | 21.33 ± 0.66 | 62% | 21.64 | 25.3 | 4.0 |
+| tfq_F | 19.22 ± 0.60 | 56% | 12.06 | 24.2 | 5.0 |
+| atfq_F@center=1.0,alpha=0.02 | 33.70 ± 0.26 | 98% | 33.54 | 40.8 | 7.1 |
+| atfq@center=1.0,alpha=0.02 | 33.35 ± 0.27 | 97% | 31.56 | 40.7 | 7.3 |
+| tfq@center=1.0,alpha=0.02,step=initfree | 28.63 ± 0.55 | 84% | 20.86 | 36.2 | 7.6 |
+| friendq@center=1.0,alpha=0.02,step=initfree | 33.29 ± 0.21 | 97% | 27.20 | 39.8 | 6.5 |
+| iql@center=1.0,alpha=0.02,step=initfree | 7.96 ± 0.30 | 23% | 3.44 | 8.9 | 0.9 |
+| hyst_b0.01@center=1.0,alpha=0.02,step=initfree | 2.85 ± 0.15 | 8% | 1.63 | 6.1 | 3.2 |
