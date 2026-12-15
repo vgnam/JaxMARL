@@ -1,0 +1,6 @@
+defaults:
+  - ql_rnn_mpp
+  - _self_
+
+ALG_NAME: hql_rnn
+HQL_NEGATIVE_WEIGHT: 0.1

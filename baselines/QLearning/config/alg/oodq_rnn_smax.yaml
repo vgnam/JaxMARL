@@ -1,0 +1,8 @@
+defaults:
+  - ql_rnn_smax
+  - _self_
+
+ALG_NAME: oodq_rnn
+OODQ_BETA: 0.8
+OODQ_WINDOWS: 4
+OODQ_MIN_COUNT: 5

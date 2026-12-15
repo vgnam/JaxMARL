@@ -9,6 +9,7 @@ Pure JAX implementations of:
 * SHAQ (Incorporating Shapley Value Theory into Multi-Agent Q-Learning)
 * RAC (In-Context Fully Decentralized Cooperative MARL) and its HC-RAC variant
 * I2Q (A Fully Decentralized Q-Learning Algorithm)
+* [Hysteretic Q-learning and Optimistic Off-Dynamics Q-learning](DEEP_OODQ.md)
 * BQL (Best Possible Q-Learning)
 * MA2QL (Multi-Agent Alternate Q-Learning)
 

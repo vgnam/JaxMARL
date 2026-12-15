@@ -105,14 +105,19 @@ class CustomTrainState(TrainState):
     grad_steps: int = 0
 
 
-def make_train(config, env, *, learner=None):
+def make_train(config, env, *, learner=None, td_weights=None, date_replay=False):
     """Share rollout, replay and evaluation with alternative independent learners.
 
     A learner owns its optimizer and target updates. Plain IQL keeps its
     original train state and update path, including support for sharing.
     """
 
-    if learner is None and config.get("ALG_NAME") in ("ma2ql_rnn", "bql_rnn"):
+    # A TD weighting rule retains IQL's optimizer, target cadence and rollout.
+    if learner is not None and td_weights is not None:
+        raise ValueError("Choose either a custom learner or TD weights")
+    if learner is None and td_weights is None and config.get("ALG_NAME") in (
+        "ma2ql_rnn", "bql_rnn", "hql_rnn", "oodq_rnn"
+    ):
         raise ValueError(f"Run {config['ALG_NAME']}.py for this preset")
     P_AXIS = param_sharing.param_axis(config)  # None: shared Q; 0: one network per agent
     epochs = learner.epochs if learner is not None else config["NUM_EPOCHS"]
@@ -301,6 +306,8 @@ def make_train(config, env, *, learner=None):
         sample_traj_unbatched = jax.tree.map(
             lambda x: x[:, 0], sample_traj
         )  # remove the NUM_ENV dim
+        if date_replay:
+            sample_traj_unbatched = (sample_traj_unbatched, jnp.zeros((1,), jnp.int32))
         buffer = fbx.make_trajectory_buffer(
             max_length_time_axis=config["BUFFER_SIZE"] // config["NUM_ENVS"],
             min_length_time_axis=config["BUFFER_BATCH_SIZE"],
@@ -406,6 +413,9 @@ def make_train(config, env, *, learner=None):
                 ],  # put the batch dim first and add a dummy sequence dim
                 timesteps,
             )  # (num_envs, 1, time_steps, ...)
+            if date_replay:
+                date = jnp.full((config["NUM_ENVS"], 1, 1), train_state.n_updates, jnp.int32)
+                buffer_traj_batch = (buffer_traj_batch, date)
             buffer_state = buffer.add(buffer_state, buffer_traj_batch)
 
             # NETWORKS UPDATE
@@ -414,6 +424,10 @@ def make_train(config, env, *, learner=None):
                 train_state, rng = carry
                 rng, _rng = jax.random.split(rng)
                 minibatch = buffer.sample(buffer_state, _rng).experience
+                dates = None
+                if date_replay:
+                    minibatch, dates = minibatch
+                    dates = dates[:, 0, 0]
                 minibatch = jax.tree.map(
                     lambda x: jnp.swapaxes(
                         x[:, 0], 0, 1
@@ -487,7 +501,10 @@ def make_train(config, env, *, learner=None):
                     )
 
                     chosen_action_q_vals = chosen_action_q_vals[:, :-1]
-                    sq = (chosen_action_q_vals - jax.lax.stop_gradient(target)) ** 2
+                    target = jax.lax.stop_gradient(target)
+                    delta = target - chosen_action_q_vals
+                    sq = delta ** 2
+                    keep = jnp.ones_like(sq[0], dtype=bool)
                     if timelimit_mode == "mask":
                         # steps since the episode started (rollouts start at a reset)
                         def count(c, d):
@@ -502,14 +519,24 @@ def make_train(config, env, *, learner=None):
                             _dones[0, 1:].astype(bool)
                             & (t_in_ep[:-1] + 1 >= time_limit)
                         )  # transition t ended by the time limit
-                        keep = (~cut)[None].astype(sq.dtype)
-                        loss = (sq * keep).sum() / jnp.maximum(
+                        keep = ~cut
+                    aux = chosen_action_q_vals.mean()
+                    if td_weights is not None:
+                        # Group by local observation before adding the previous action.
+                        obs = batchify(minibatch.obs)[:, :-1]
+                        weight = td_weights(
+                            delta, target, obs, _actions[:, :-1], dates, train_state.n_updates, keep
+                        )
+                        sq = sq * jax.lax.stop_gradient(weight)
+                        aux = (aux, jnp.mean((weight != 1.0) & keep[None]))
+                    if timelimit_mode == "mask":
+                        loss = (sq * keep[None]).sum() / jnp.maximum(
                             keep.sum() * sq.shape[0], 1.0
                         )
                     else:
                         loss = jnp.mean(sq)
 
-                    return loss, chosen_action_q_vals.mean()
+                    return loss, aux
 
                 (loss, qvals), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
                     train_state.params
@@ -535,7 +562,7 @@ def make_train(config, env, *, learner=None):
                     (train_state, rng),
                     (
                         jnp.zeros(epochs),
-                        jnp.zeros(epochs),
+                        jnp.zeros(epochs) if td_weights is None else (jnp.zeros(epochs), jnp.zeros(epochs)),
                     ),
                 ),  # do nothing
                 train_state,
@@ -556,6 +583,8 @@ def make_train(config, env, *, learner=None):
                     operand=train_state,
                 )
 
+            if td_weights is not None:
+                qvals, reweighted = qvals
             # UPDATE METRICS
             train_state = train_state.replace(n_updates=train_state.n_updates + 1)
             metrics = {
@@ -567,6 +596,8 @@ def make_train(config, env, *, learner=None):
             }
             if learner is not None:
                 metrics.update(learner.metrics(train_state))
+            if td_weights is not None:
+                metrics["td_reweighted_fraction"] = reweighted.mean()
             metrics.update(jax.tree.map(lambda x: x.mean(), infos))
             if config.get("LOG_AGENTS_SEPARATELY", False):
                 for i, a in enumerate(env.agents):
@@ -608,7 +639,8 @@ def make_train(config, env, *, learner=None):
 
             runner_state = (train_state, buffer_state, test_state, rng)
 
-            return runner_state, metrics if learner is not None else None
+            record = learner is not None or td_weights is not None or config.get("RETURN_METRICS")
+            return runner_state, metrics if record else None
 
         def get_greedy_metrics(rng, train_state):
             """Help function to test greedy policy during training"""
