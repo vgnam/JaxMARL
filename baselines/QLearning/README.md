@@ -229,6 +229,23 @@ checkpoint on a crash and skipping finished ones. Run it again, or from
 `crontab @reboot`, after a reboot.
 
 
+### Per-agent Q networks
+
+The IQL, I2Q and RAC RNN learners default to `PARAM_SHARING=False`. Each
+agent has separately initialised Q parameters and its own target parameters.
+Independent runs use the suffix `_ind` for run names, checkpoints and models.
+Use `PARAM_SHARING=True` for the original shared Q network and checkpoint layout.
+
+RAC also separates its twin and optional policy teacher. The HC-RAC context
+labeler remains shared. I2Q already keeps Q_ss and V separate. Gradient norms
+are still clipped jointly across agents.
+
+```bash
+python baselines/QLearning/iql_rnn.py +alg=ql_rnn_lbf
+python baselines/QLearning/iql_rnn.py +alg=ql_rnn_lbf PARAM_SHARING=True
+python baselines/QLearning/scripts/check_param_sharing.py
+```
+
 ## ⚙️ Implementation Details
 
 All the algorithms take advantage of the `CTRolloutManager` environment wrapper (found in `jaxmarl.wrappers.baselines`), which is used to:

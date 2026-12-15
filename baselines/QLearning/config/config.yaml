@@ -4,6 +4,10 @@
 
 "HYP_TUNE": False # perform hyp tune
 
+# IQL, I2Q and RAC RNNs use separate Q networks per agent by default.
+# Set True to reproduce the original shared-network runs.
+"PARAM_SHARING": False
+
 # wandb params
 "ENTITY": ""
 "PROJECT": ""
