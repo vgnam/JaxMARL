@@ -1,0 +1,6 @@
+defaults:
+  - ql_rnn_staghunt
+  - _self_
+
+ALG_NAME: ma2ql_rnn
+MA2QL_TURN_STEPS: 30

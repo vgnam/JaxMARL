@@ -105,9 +105,17 @@ class CustomTrainState(TrainState):
     grad_steps: int = 0
 
 
-def make_train(config, env):
+def make_train(config, env, *, learner=None):
+    """Share rollout, replay and evaluation with alternative independent learners.
 
+    A learner owns its optimizer and target updates. Plain IQL keeps its
+    original train state and update path, including support for sharing.
+    """
+
+    if learner is None and config.get("ALG_NAME") in ("ma2ql_rnn", "bql_rnn"):
+        raise ValueError(f"Run {config['ALG_NAME']}.py for this preset")
     P_AXIS = param_sharing.param_axis(config)  # None: shared Q; 0: one network per agent
+    epochs = learner.epochs if learner is not None else config["NUM_EPOCHS"]
 
     config["NUM_UPDATES"] = (
         config["TOTAL_TIMESTEPS"] // config["NUM_STEPS"] // config["NUM_ENVS"]
@@ -217,9 +225,11 @@ def make_train(config, env):
             init_hs = ScannedRNN.initialize_carry(
                 config["HIDDEN_SIZE"], 1
             )  # (batch_size, hidden_dim)
-            network_params = param_sharing.init_agents(
-                lambda k: network.init(k, init_hs, *init_x), rng, len(env.agents), config
-            )
+
+            def init_params(key):
+                return param_sharing.init_agents(
+                    lambda k: network.init(k, init_hs, *init_x), key, len(env.agents), config
+                )
 
             lr_scheduler = optax.linear_schedule(
                 init_value=config["LR"],
@@ -246,6 +256,9 @@ def make_train(config, env):
                 opt,
             )
 
+            if learner is not None:
+                return learner.create(network.apply, init_params, rng, tx)
+            network_params = init_params(rng)
             train_state = CustomTrainState.create(
                 apply_fn=network.apply,
                 params=network_params,
@@ -428,6 +441,12 @@ def make_train(config, env):
                     )
                     _obs = with_last_action(_obs, prev, _dones)
 
+                if learner is not None:
+                    train_state, stats = learner.step(
+                        train_state, init_hs, _obs, _dones, _actions, _rewards, _avail_actions
+                    )
+                    return (train_state, rng), stats
+
                 _, q_next_target = jax.vmap(network.apply, in_axes=(P_AXIS, 0, 0, 0))(
                     train_state.target_network_params,
                     init_hs,
@@ -510,32 +529,32 @@ def make_train(config, env):
             (train_state, rng), (loss, qvals) = jax.lax.cond(
                 is_learn_time,
                 lambda train_state, rng: jax.lax.scan(
-                    _learn_phase, (train_state, rng), None, config["NUM_EPOCHS"]
+                    _learn_phase, (train_state, rng), None, epochs
                 ),
                 lambda train_state, rng: (
                     (train_state, rng),
                     (
-                        jnp.zeros(config["NUM_EPOCHS"]),
-                        jnp.zeros(config["NUM_EPOCHS"]),
+                        jnp.zeros(epochs),
+                        jnp.zeros(epochs),
                     ),
                 ),  # do nothing
                 train_state,
                 _rng,
             )
 
-            # update target network
-            train_state = jax.lax.cond(
-                train_state.n_updates % config["TARGET_UPDATE_INTERVAL"] == 0,
-                lambda train_state: train_state.replace(
-                    target_network_params=optax.incremental_update(
-                        train_state.params,
-                        train_state.target_network_params,
-                        config["TAU"],
-                    )
-                ),
-                lambda train_state: train_state,
-                operand=train_state,
-            )
+            if learner is None:
+                train_state = jax.lax.cond(
+                    train_state.n_updates % config["TARGET_UPDATE_INTERVAL"] == 0,
+                    lambda train_state: train_state.replace(
+                        target_network_params=optax.incremental_update(
+                            train_state.params,
+                            train_state.target_network_params,
+                            config["TAU"],
+                        )
+                    ),
+                    lambda train_state: train_state,
+                    operand=train_state,
+                )
 
             # UPDATE METRICS
             train_state = train_state.replace(n_updates=train_state.n_updates + 1)
@@ -546,6 +565,8 @@ def make_train(config, env):
                 "loss": loss.mean(),
                 "qvals": qvals.mean(),
             }
+            if learner is not None:
+                metrics.update(learner.metrics(train_state))
             metrics.update(jax.tree.map(lambda x: x.mean(), infos))
             if config.get("LOG_AGENTS_SEPARATELY", False):
                 for i, a in enumerate(env.agents):
@@ -561,7 +582,7 @@ def make_train(config, env):
                 rng, _rng = jax.random.split(rng)
                 test_state = jax.lax.cond(
                     train_state.n_updates
-                    % int(config["NUM_UPDATES"] * config["TEST_INTERVAL"])
+                    % max(1, int(config["NUM_UPDATES"] * config["TEST_INTERVAL"]))
                     == 0,
                     lambda _: get_greedy_metrics(_rng, train_state),
                     lambda _: test_state,
@@ -587,7 +608,7 @@ def make_train(config, env):
 
             runner_state = (train_state, buffer_state, test_state, rng)
 
-            return runner_state, None
+            return runner_state, metrics if learner is not None else None
 
         def get_greedy_metrics(rng, train_state):
             """Help function to test greedy policy during training"""
@@ -717,7 +738,7 @@ def env_from_config(config):
     return env, env_name
 
 
-def single_run(config):
+def single_run(config, train_builder=make_train):
 
     config = {**config, **config["alg"]}  # merge the alg config with the main config
     print("Config:\n", OmegaConf.to_yaml(config))
@@ -745,7 +766,7 @@ def single_run(config):
 
     rngs = jax.random.split(rng, config["NUM_SEEDS"])
     runner_state = checkpointing.train(
-        config, make_train(config, env), rngs, ckpt_dir
+        config, train_builder(config, env), rngs, ckpt_dir
     )
     outs = {"runner_state": runner_state}
 

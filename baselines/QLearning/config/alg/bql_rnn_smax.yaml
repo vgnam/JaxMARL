@@ -1,0 +1,7 @@
+defaults:
+  - ql_rnn_smax
+  - _self_
+
+ALG_NAME: bql_rnn
+BQL_LAMBDA: 0.8
+BQL_TAU: 0.005

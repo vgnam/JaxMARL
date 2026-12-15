@@ -9,6 +9,8 @@ Pure JAX implementations of:
 * SHAQ (Incorporating Shapley Value Theory into Multi-Agent Q-Learning)
 * RAC (In-Context Fully Decentralized Cooperative MARL) and its HC-RAC variant
 * I2Q (A Fully Decentralized Q-Learning Algorithm)
+* BQL (Best Possible Q-Learning)
+* MA2QL (Multi-Agent Alternate Q-Learning)
 
 PQN implementation follows [purejaxql](https://github.com/mttga/purejaxql). IQL, VDN and QMix follow the original [Pymarl](https://github.com/oxwhirl/pymarl/blob/master/src/learners/q_learner.py) codebase while SHAQ follows the [paper code](https://github.com/hsvgbkhgbv/shapley-q-learning). 
 
@@ -246,6 +248,49 @@ python baselines/QLearning/iql_rnn.py +alg=ql_rnn_lbf PARAM_SHARING=True
 python baselines/QLearning/scripts/check_param_sharing.py
 ```
 
+### BQL and MA2QL
+
+Run from the JaxMARL root with this checkout installed (`pip install -e .`).
+Both methods require `PARAM_SHARING=False` and inherit the corresponding
+`ql_rnn_<task>` preset. Replace the task suffix with `lbf`, `mpp`, `smax`
+or `staghunt` (Pursuit).
+
+```bash
+python baselines/QLearning/bql_rnn.py +alg=bql_rnn_mpp alg.ENV_KWARGS.penalty=1.0
+python baselines/QLearning/ma2ql_rnn.py +alg=ma2ql_rnn_smax alg.MA2QL_TURN_STEPS=50
+python baselines/QLearning/scripts/check_bql_ma2ql.py
+```
+
+The learners use IQL's recurrent network, epsilon schedule, rollout and replay
+sampling. Each agent trains on its own observations, actions, rewards and masks.
+Parameters, optimizer moments, learning-rate counters and gradient clipping
+are per agent. A checkpoint includes all training state. The exported
+`.safetensors` file contains only the acting Q networks.
+
+**[BQL](https://proceedings.mlr.press/v286/jiang25c.html)** follows the neural
+Algorithm 2, equations 9 and 10. The expected network learns the TD target
+using the acting network's best available next action and value. The acting
+network regresses to the previous target expected network, with downward
+errors weighted by `alg.BQL_LAMBDA`. The target tracks the updated expected
+network after every minibatch with `alg.BQL_TAU=0.005`, independent of the
+inherited IQL target interval and tau. Logged loss sums both regressions.
+
+**[MA2QL](https://arxiv.org/abs/2209.08244)** rotates through agents after
+`alg.MA2QL_TURN_STEPS` successful minibatch updates. The active agent alone
+updates its Double-Q learner. A turn can cross rollout and checkpoint
+boundaries. Each learning phase samples `n_agents * NUM_EPOCHS` minibatches,
+matching IQL's aggregate agent-update budget. Counts per agent balance over
+complete rotations. The target interval is `TARGET_UPDATE_INTERVAL * NUM_EPOCHS`
+local optimizer steps. Warm-up does not advance the turn.
+
+| Preset | BQL lambda | MA2QL steps per turn |
+| --- | ---: | ---: |
+| SMAX | 0.8 | 50 |
+| LBF, MPP, StagHunt | 0.1 | 30 |
+
+These are starting values for this port. SMAX uses settings inspired by
+the SMAC experiments. The other tasks have not been tuned.
+
 ## ⚙️ Implementation Details
 
 All the algorithms take advantage of the `CTRolloutManager` environment wrapper (found in `jaxmarl.wrappers.baselines`), which is used to:
@@ -299,4 +344,4 @@ Take a look at [`config.yaml`](./config/config.yaml) for the default configurati
 
 ## 🎯 Hyperparameter tuning
 
-All the scripts include a tune function to perform hyperparameter tuning. To use it, set `"HYP_TUNE": True` in the `config.yaml` and set the hyperparameters spaces in the tune function. For more information, check [wandb documentation](https://docs.wandb.ai/guides/sweeps).
+For learners with a `tune` function, set `"HYP_TUNE": True` in `config.yaml` and configure the search space in that function. For BQL and MA2QL use Hydra overrides instead. See the [W&B sweep documentation](https://docs.wandb.ai/guides/sweeps).
