@@ -133,7 +133,7 @@ def summarize(data):
     for task, methods in data.items():
         rows = {m: {key: estimate(v) for key, v in result.items()} for m, result in methods.items()}
         diffs = {m: {key: estimate(methods["oodq"][key] - value) for key, value in row.items()}
-                 for m, row in methods.items() if m != "oodq"}
+                 for m, row in methods.items() if "oodq" in methods and m != "oodq"}
         summary[task] = {"estimates": rows, "paired_oodq_minus": diffs}
     return summary
 

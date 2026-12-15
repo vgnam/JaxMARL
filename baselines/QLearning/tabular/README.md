@@ -4,6 +4,9 @@ This prototype tests two separate hypotheses. Can correcting pooled replay
 reduce the error in estimating current teammate behavior? Does preferring a
 historically good distribution help two independent learners coordinate?
 
+See [the four-method comparison](COMPARISON.md) for IQL, Hysteretic Q-learning,
+BQL and OODQ results under three exploration schedules.
+
 ## Run
 
 From the JaxMARL root with the project dependencies installed:
